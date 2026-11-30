@@ -198,6 +198,7 @@ export function TaskChatPlanPreviewCard({
     return (
       <a
         href={href}
+        data-plan-expand
         data-testid={testId}
         aria-label={ariaLabel ?? t("taskChat.openPlanAriaLabel", {
           defaultValue: "Open Plan{{revision}}",

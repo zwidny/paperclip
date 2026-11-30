@@ -106,7 +106,7 @@ export function GatewayDetail() {
   useEffect(() => {
     if (!gateway) return;
     setBreadcrumbs([
-      { label: t("nav.connectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       { label: t("gatewaysList.breadcrumbGateways", { defaultValue: "Gateways" }), href: "/apps/gateways" },
       { label: gateway.name },
     ]);

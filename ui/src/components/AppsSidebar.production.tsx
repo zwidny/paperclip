@@ -1,13 +1,12 @@
 import { useLocation } from "@/lib/router";
 import { ChatDetailSidebar } from "./chat/ChatDetailSidebar";
 import { ChatSetupSidebar } from "./chat/ChatSetupNavigation";
-import { ChevronLeft, AppWindow, Store, ShieldQuestion } from "lucide-react";
+import { ChevronLeft, AppWindow, Store } from "lucide-react";
 import { Link } from "@/lib/router";
 import { useCompany } from "@/context/CompanyContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { DEVELOPER_TABS, advancedTabHref, isExperimentalToolTab } from "@/pages/tools/tool-tabs";
 import { useSmokeLabEnabled } from "@/hooks/useSmokeLabEnabled";
-import { useReviewCount } from "@/pages/apps/useReviewCount";
 import { SidebarNavItem } from "./SidebarNavItem.production";
 import { useTranslation } from "../i18n";
 
@@ -34,7 +33,6 @@ export function AppsSidebar() {
   const { selectedCompany } = useCompany();
   const { isMobile, setSidebarOpen } = useSidebar();
 
-  const reviewCount = useReviewCount();
   const { enabled: smokeLabEnabled } = useSmokeLabEnabled();
   const developerTabs = DEVELOPER_TABS.filter(
     (tab) => !isExperimentalToolTab(tab.key) || smokeLabEnabled,
@@ -59,30 +57,22 @@ export function AppsSidebar() {
         </Link>
         <div className="flex items-center gap-2 px-2 py-1">
           <AppWindow className="h-4 w-4 text-muted-foreground shrink-0" />
-          <span className="flex-1 truncate text-sm font-bold text-foreground">{t("nav.connectors", { defaultValue: "Connectors" })}</span>
+          <span className="flex-1 truncate text-sm font-bold text-foreground">{t("appsSidebar.plugins", { defaultValue: "Plugins" })}</span>
         </div>
       </div>
 
       <nav className="flex-1 min-h-0 overflow-y-auto scrollbar-auto-hide px-3 py-2">
         <div className="px-3 pb-1 text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
-          Connectors
+          {t("appsSidebar.connectors", { defaultValue: "Connectors" })}
         </div>
         <div className="flex flex-col gap-0.5">
-          <SidebarNavItem to="/apps" label={t("appsSidebar.browse", { defaultValue: "Browse" })} icon={Store} end />
-          <SidebarNavItem
-            to="/apps/review"
-            label={t("appsSidebar.review", { defaultValue: "Review" })}
-            icon={ShieldQuestion}
-            badge={reviewCount > 0 ? reviewCount : undefined}
-            badgeTone="warning"
-            badgeLabel="waiting for your OK"
-          />
+          <SidebarNavItem to="/apps" label={t("appsSidebar.allPlugins", { defaultValue: "All plugins" })} icon={Store} end />
         </div>
         <div className="px-3 pb-1 pt-4 text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
-          Developer
+          {t("appsSidebar.developer", { defaultValue: "Developer" })}
         </div>
         <p className="px-3 pb-1.5 text-(length:--text-micro) leading-snug text-muted-foreground/70">
-          Advanced setup for developers. Most teams never open this.
+          {t("appsSidebar.developerDescriptionProduction", { defaultValue: "Advanced setup for developers. Most teams never open this." })}
         </p>
         <div className="flex flex-col gap-0.5">
           <SidebarNavItem to="/apps/connections" label={t("appsSidebar.connections", { defaultValue: "Connections" })} icon={AppWindow} end />

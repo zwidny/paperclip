@@ -53,6 +53,9 @@ export function storedContentSummary(content: ToolConnectionStoredContent, appNa
 
 export function storedContentStatus(content: ToolConnectionStoredContent): string | null {
   const deletion = content.deletion;
+  if (deletion?.status === "pending" && deletion.reason !== "requested") {
+    return "Access to this app ended, so Paperclip is deleting this data automatically. It waits for runs that are still working, and keeps trying until every step succeeds.";
+  }
   if (deletion?.status === "pending") {
     return deletion.retrying
       ? i18n.t("storedContentDeletion.interrupted", { defaultValue: "Deleting was interrupted. Paperclip keeps trying until it finishes." })

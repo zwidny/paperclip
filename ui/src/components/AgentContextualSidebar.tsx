@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -22,6 +23,7 @@ import { useTranslation } from "../i18n";
 import { useCompany } from "@/context/CompanyContext";
 import { queryKeys } from "@/lib/queryKeys";
 import { ContextualSidebarFrame } from "./ContextualSidebarFrame";
+import { MobileContextualNav, type MobileContextualNavGroup } from "./MobileContextualNav";
 import { SidebarNavItem } from "./SidebarNavItem";
 import { contextualSidebarStyles } from "./contextual-sidebar-styles";
 import {
@@ -48,17 +50,19 @@ const localIcons = {
   budgets: Gauge,
 } satisfies Record<AgentLocalDetailView, typeof Sparkles>;
 
-export function AgentContextualSidebar({
-  agentRef,
-  agentId,
-  agentName,
-  labels,
-}: {
+interface AgentContextualNavigationProps {
   agentRef: string;
   agentId?: string;
   agentName?: string;
   labels?: Partial<Record<AgentLocalDetailView, string>>;
-}) {
+}
+
+function useAgentContextualNavigation({
+  agentRef,
+  agentId,
+  agentName,
+  labels,
+}: AgentContextualNavigationProps) {
   const { t } = useTranslation();
   const { selectedCompanyId } = useCompany();
   const shouldResolveAgent = !agentId || !agentName;
@@ -68,12 +72,56 @@ export function AgentContextualSidebar({
     enabled: shouldResolveAgent && Boolean(agentRef && selectedCompanyId),
   });
   const resolvedId = agentId ?? resolvedAgent?.id;
-  const { slots: declaredTabs } = usePluginSlots({ slotTypes: ["detailTab"], entityType: "agent", companyId: resolvedAgent?.companyId ?? selectedCompanyId, enabled: Boolean(resolvedId) });
-  const { slots: pluginTabs } = useAgentEnvironmentSlots(declaredTabs, resolvedId, resolvedAgent?.companyId ?? selectedCompanyId);
+  const { slots: declaredTabs } = usePluginSlots({
+    slotTypes: ["detailTab"],
+    entityType: "agent",
+    companyId: resolvedAgent?.companyId ?? selectedCompanyId,
+    enabled: Boolean(resolvedId),
+  });
+  const { slots: pluginTabs } = useAgentEnvironmentSlots(
+    declaredTabs,
+    resolvedId,
+    resolvedAgent?.companyId ?? selectedCompanyId,
+  );
   const resolvedName = agentName ?? resolvedAgent?.name ?? t("agentSidebar.agentFallback", { defaultValue: "Agent" });
-  const resolvedLabels: Partial<Record<AgentLocalDetailView, string>> = labels ?? {
+  const resolvedLabels = useMemo<Partial<Record<AgentLocalDetailView, string>>>(() => labels ?? {
     secrets: t("agentDetail.tabs.secretsAndVariables", { defaultValue: "Secrets & variables" }),
-  };
+  }, [labels, t]);
+
+  const groups = useMemo<MobileContextualNavGroup[]>(() => {
+    const result: MobileContextualNavGroup[] = [];
+    for (const section of AGENT_DETAIL_NAVIGATION) {
+      if (section.label === "Audit" && pluginTabs.length > 0) {
+        result.push({
+          key: t("agentNavigation.apps", { defaultValue: "Apps" }),
+          items: pluginTabs.map((slot) => ({
+            key: `plugin:${slot.pluginKey}:${slot.id}`,
+            to: `/agents/${encodeURIComponent(agentRef)}/${encodeURIComponent(`plugin:${slot.pluginKey}:${slot.id}`)}`,
+            label: slot.displayName,
+            icon: Wrench,
+          })),
+        });
+      }
+      result.push({
+        key: t(`agentNavigation.section.${section.label.toLowerCase()}`, { defaultValue: section.label }),
+        items: section.items.map((item) => ({
+          key: item.value,
+          to: agentDetailHref(agentRef, item.value),
+          label: resolvedLabels?.[item.value]
+            ?? t(`agentNavigation.item.${item.value}`, { defaultValue: item.label }),
+          icon: localIcons[item.value],
+        })),
+      });
+    }
+    return result;
+  }, [agentRef, pluginTabs, resolvedLabels, t]);
+
+  return { resolvedName, groups };
+}
+
+export function AgentContextualSidebar(props: AgentContextualNavigationProps) {
+  const { t } = useTranslation();
+  const { resolvedName, groups } = useAgentContextualNavigation(props);
 
   return (
     <ContextualSidebarFrame
@@ -88,35 +136,37 @@ export function AgentContextualSidebar({
         data-slot="contextual-sidebar-nav"
         className={contextualSidebarStyles.nav}
       >
-        {AGENT_DETAIL_NAVIGATION.map((section) => (
-          <div key={section.label} className="contents">
-            {section.label === "Audit" && pluginTabs.length > 0 ? (
-              <div data-slot="contextual-sidebar-section" className={contextualSidebarStyles.section}>
-                <p className={contextualSidebarStyles.sectionLabel}>{t("agentNavigation.apps", { defaultValue: "Apps" })}</p>
-                <div className={contextualSidebarStyles.group}>
-                  {pluginTabs.map(slot => <SidebarNavItem key={`${slot.pluginKey}:${slot.id}`} to={`/agents/${encodeURIComponent(agentRef)}/${encodeURIComponent(`plugin:${slot.pluginKey}:${slot.id}`)}`} label={slot.displayName} icon={Wrench} />)}
-                </div>
-              </div>
-            ) : null}
-            <div data-slot="contextual-sidebar-section" className={contextualSidebarStyles.section}>
-              <p data-slot="contextual-sidebar-section-label" className={contextualSidebarStyles.sectionLabel}>
-                {t(`agentNavigation.section.${section.label.toLowerCase()}`, { defaultValue: section.label })}
-              </p>
-              <div data-slot="contextual-sidebar-group" className={contextualSidebarStyles.group}>
-                {section.items.map((item) => (
-                  <SidebarNavItem
-                    key={item.value}
-                    to={agentDetailHref(agentRef, item.value)}
-                    label={resolvedLabels?.[item.value]
-                      ?? t(`agentNavigation.item.${item.value}`, { defaultValue: item.label })}
-                    icon={localIcons[item.value]}
-                  />
-                ))}
-              </div>
+        {groups.map((section) => (
+          <div key={section.key} data-slot="contextual-sidebar-section" className={contextualSidebarStyles.section}>
+            <p data-slot="contextual-sidebar-section-label" className={contextualSidebarStyles.sectionLabel}>
+              {section.key}
+            </p>
+            <div data-slot="contextual-sidebar-group" className={contextualSidebarStyles.group}>
+              {section.items.map((item) => (
+                <SidebarNavItem
+                  key={item.key}
+                  to={item.to}
+                  label={item.label}
+                  icon={item.icon ?? Wrench}
+                />
+              ))}
             </div>
           </div>
         ))}
       </nav>
     </ContextualSidebarFrame>
+  );
+}
+
+export function AgentContextualMobileNav(props: AgentContextualNavigationProps) {
+  const { t } = useTranslation();
+  const { resolvedName, groups } = useAgentContextualNavigation(props);
+
+  return (
+    <MobileContextualNav
+      surface="agent"
+      ariaLabel={t("agentSidebar.navAriaLabel", { name: resolvedName, defaultValue: "{{name}} navigation" })}
+      groups={groups}
+    />
   );
 }

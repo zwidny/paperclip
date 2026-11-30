@@ -1,6 +1,6 @@
-import { connectionRemovalToast } from "@/features/connections/googleAccessRemoval";
+import { connectionRemovalToast, GOOGLE_CONTENT_DELETION_NOTICE } from "@/features/connections/googleAccessRemoval";
 import { useAuthorizationWindow } from "@/hooks/useAuthorizationWindow";
-import { isRetiredComposioConnection, RETIRED_COMPOSIO_MESSAGE } from "@paperclipai/shared";
+import { isGoogleWorkspaceConnectionConfig, isRetiredComposioConnection, RETIRED_COMPOSIO_MESSAGE } from "@paperclipai/shared";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -49,7 +49,7 @@ import {
 } from "./app-definition-display";
 import { useReviewCount } from "./useReviewCount";
 import { useTranslation } from "../../i18n";
-import { connectionNameForCredentialPolicy, connectionTypeLabel } from "./connection-identity";
+import { connectionNameForCredentialPolicy, connectionTypeLabel, isConnectionAvailableToAgents } from "./connection-identity";
 import {
   ConnectionOwnerIdentity,
   connectionDisplayNameForOwner,
@@ -146,12 +146,12 @@ export function Connections() {
     id: string;
     appName: string;
     remainingConnectionCount: number;
-
+    googleWorkspace: boolean;
   } | null>(null);
 
   useEffect(() => {
     setBreadcrumbs([
-      { label: t("nav.connectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       { label: t("connectionsPage.breadcrumb", { defaultValue: "Connections" }) },
     ]);
     return () => setBreadcrumbs([]);
@@ -229,7 +229,7 @@ export function Connections() {
             app: target.appName,
             defaultValue: "{{app}} is no longer available to agents and its credentials are deleted. Connecting it again needs a new sign-in or key.",
           });
-      pushToast(connectionRemovalToast({ title: t("connectionsPage.toast.deletedTitle", { defaultValue: "Connection deleted" }), body, providerAccess: removed?.removal?.providerAccess }));
+      pushToast(connectionRemovalToast({ title: t("connectionsPage.toast.deletedTitle", { defaultValue: "Connection deleted" }), body, providerAccess: removed?.removal?.providerAccess, signInRemoval: removed?.removal?.signInRemoval }));
       setConnectionToDelete(null);
     },
     onError: (error) =>
@@ -289,9 +289,7 @@ export function Connections() {
       const logoUrl = appDefinitionLogoUrl(resolvedGalleryEntry);
       const brandKey = appSourceSlug ?? application.name;
       const darkLogoUrl = appDefinitionDarkLogoUrl(resolvedGalleryEntry);
-      const agentAvailableConnectionCount = appConnections.filter(
-        (connection) => connection.status === "active" && connection.enabled,
-      ).length;
+      const agentAvailableConnectionCount = appConnections.filter(isConnectionAvailableToAgents).length;
       if (appConnections.length === 0) {
         return [{
           application,
@@ -325,7 +323,7 @@ export function Connections() {
           remainingAgentAvailableConnectionCount: Math.max(
             0,
             agentAvailableConnectionCount -
-              (connection.status === "active" && connection.enabled ? 1 : 0),
+              (isConnectionAvailableToAgents(connection) ? 1 : 0),
           ),
           status: statusFor(application, [connection]),
           actionCount: actionCountByConnection.get(`app:${connection.id}`) ?? 0,
@@ -438,7 +436,7 @@ export function Connections() {
             </button>
           )}
 
-          <div className={cn("overflow-hidden rounded-lg border border-border", ANALYTICS_MASK_CLASS)}>
+          <div className={cn("max-w-full overflow-x-auto rounded-lg border border-border", ANALYTICS_MASK_CLASS)}>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-left text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
@@ -565,6 +563,7 @@ export function Connections() {
                                   id: connection.id,
                                   appName: application.name,
                                   remainingConnectionCount: row.remainingAgentAvailableConnectionCount,
+                                  googleWorkspace: isGoogleWorkspaceConnectionConfig(connection.config, connection.transportConfig, application.metadata),
 
                                 });
                               }}
@@ -610,13 +609,16 @@ export function Connections() {
                 ? t("connectionsPage.deleteDescriptionRemaining", {
                     app: connectionToDelete.appName,
                     count: connectionToDelete.remainingConnectionCount,
-                    defaultValue:
+                    defaultValue_one:
                       "This connection's saved credentials are deleted and agents lose access through it immediately. Agents can still use {{app}} through {{count}} other active connection.",
+                    defaultValue_other:
+                      "This connection's saved credentials are deleted and agents lose access through it immediately. Agents can still use {{app}} through {{count}} other active connections.",
                   })
                 : t("connectionsPage.deleteDescriptionLast", {
                     defaultValue:
                       "The saved credentials are deleted and agents lose access immediately. Connecting it again later needs a new sign-in or key.",
                   })}
+              {connectionToDelete?.googleWorkspace ? ` ${GOOGLE_CONTENT_DELETION_NOTICE}` : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

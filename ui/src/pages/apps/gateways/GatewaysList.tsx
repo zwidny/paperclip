@@ -93,7 +93,7 @@ export function GatewaysList() {
 
   useEffect(() => {
     setBreadcrumbs([
-      { label: t("nav.connectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       { label: t("gatewaysList.breadcrumbGateways", { defaultValue: "Gateways" }) },
     ]);
     return () => setBreadcrumbs([]);

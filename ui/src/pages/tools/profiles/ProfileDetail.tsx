@@ -483,7 +483,8 @@ function AllowList({ rows, total }: { rows: AllowRow[]; total: number }) {
   }
   return (
     <div className="overflow-hidden rounded-lg border border-border">
-      <table className="w-full text-sm">
+      <div className="max-w-full overflow-x-auto">
+        <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
             <th className="px-3 py-2 font-medium">{t("profiles.detail.allowList.columnTool", { defaultValue: "Tool" })}</th>
@@ -527,6 +528,7 @@ function AllowList({ rows, total }: { rows: AllowRow[]; total: number }) {
           ))}
         </tbody>
       </table>
+      </div>
       {rows.length > 80 ? (
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
           {t("profiles.detail.allowList.showing", { total: rows.length, defaultValue: "Showing 80 of {{total}} allowed tools." })}

@@ -10,7 +10,8 @@ import { DECISION_HISTORY_OUTCOME_OPTIONS, DECISION_HISTORY_SCOPE_OPTIONS, DEFAU
 import { CoordinatorDecisionReceipt as Receipt } from "@/components/coordinator/CoordinatorDecisionReceipt";
 import { ToolbarSearch } from "@/components/ToolbarSearch";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/select";
+import { EmptyState } from "@/components/EmptyState";
+import { InboxFilter } from "@/components/InboxFilter";
 import { useTranslation } from "../i18n";
 
 type Group = "none" | "task" | "agent" | "project";
@@ -29,12 +30,12 @@ export function DecisionHistoryPanel({
   companyId,
   agents,
   userLabelMap,
-  header,
+  afterControls,
 }: {
   companyId: string;
   agents: Agent[];
   userLabelMap?: ReadonlyMap<string, string>;
-  header?: ReactNode;
+  afterControls?: ReactNode;
 }) {
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -64,29 +65,36 @@ export function DecisionHistoryPanel({
     groups.set(label, [...(groups.get(label) ?? []), item]);
   }
   return <div className="space-y-5" data-decision-history>
-    {header}
-    <ToolbarSearch query={search} onQueryChange={setSearch} label={t("coordinator.needsYou.searchHistoryLabel", { defaultValue: "Search decision history" })} placeholder={t("coordinator.needsYou.searchPlaceholder", { defaultValue: "Search decisions or task IDs…" })} />
-    <div className="grid grid-cols-2 gap-2">
-      <NativeSelect aria-label={t("coordinator.needsYou.historyScope", { defaultValue: "Whose decision history" })} value={scope} onChange={(event) => setScope(event.target.value as DecisionHistoryScope)} className="col-span-2">
-        {DECISION_HISTORY_SCOPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{t(`decisionHistory.scope.${option.value}`, { defaultValue: option.label })}</option>)}
-      </NativeSelect>
-      <NativeSelect aria-label={t("coordinator.needsYou.filterOutcomes", { defaultValue: "Filter decision outcomes" })} value={outcome} onChange={(event) => setOutcome(event.target.value)}>
-        <option value="">{t("coordinator.needsYou.allOutcomes", { defaultValue: "All outcomes" })}</option>
-        {DECISION_HISTORY_OUTCOME_OPTIONS.map((option) => <option key={option.value} value={option.value}>{t(`decisionHistory.filter.${option.value}`, { defaultValue: option.label })}</option>)}
-        <option value={HANDLED_FOR_ME}>{t("coordinator.needsYou.handledForMe", { defaultValue: "Handled for me" })}</option>
-      </NativeSelect>
-      <NativeSelect aria-label={t("coordinator.needsYou.sortHistory", { defaultValue: "Sort decision history" })} value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option value="newest">{t("attention.sort.newest", { defaultValue: "Newest first" })}</option><option value="oldest">{t("attention.sort.oldest", { defaultValue: "Oldest first" })}</option></NativeSelect>
-      <NativeSelect aria-label={t("coordinator.needsYou.historyFilterByAgent", { defaultValue: "Filter decision history by agent" })} value={agentId} onChange={(event) => setAgentId(event.target.value)} className="col-span-2"><option value="">{t("coordinator.needsYou.allAgents", { defaultValue: "All agents" })}</option>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</NativeSelect>
-      <NativeSelect aria-label={t("coordinator.needsYou.historyFilterByProject", { defaultValue: "Filter decision history by project" })} value={projectId} onChange={(event) => setProjectId(event.target.value)} className="col-span-2"><option value="">{t("coordinator.needsYou.allProjects", { defaultValue: "All projects" })}</option>{(projects.data ?? []).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</NativeSelect>
-      <NativeSelect aria-label={t("coordinator.needsYou.historyGroup", { defaultValue: "Group decision history" })} value={groupBy} onChange={(event) => setGroupBy(event.target.value as Group)} className="col-span-2"><option value="none">{t("coordinator.needsYou.noGrouping", { defaultValue: "No grouping" })}</option><option value="task">{t("coordinator.needsYou.byTask", { defaultValue: "By task" })}</option><option value="agent">{t("coordinator.needsYou.byAgent", { defaultValue: "By agent" })}</option><option value="project">{t("coordinator.needsYou.byProject", { defaultValue: "By project" })}</option></NativeSelect>
+    <div role="toolbar" aria-label={t("coordinator.needsYou.historyControls", { defaultValue: "Decision history controls" })} className="space-y-5">
+      <ToolbarSearch query={search} onQueryChange={setSearch} label={t("coordinator.needsYou.searchHistoryLabel", { defaultValue: "Search decision history" })} placeholder={t("coordinator.needsYou.searchPlaceholder", { defaultValue: "Search decisions or task IDs…" })} />
+      <div data-canonical-toolbar="history">
+        <InboxFilter<DecisionHistoryScope> label={t("coordinator.needsYou.historyScope", { defaultValue: "Whose decision history" })} heading={t("coordinator.needsYou.historyScopeHeading", { defaultValue: "Whose decisions" })} value={scope}
+          options={DECISION_HISTORY_SCOPE_OPTIONS.map(option => ({ ...option, label: t(`decisionHistory.scope.${option.value}`, { defaultValue: option.label }) }))} onChange={setScope} />
+        <InboxFilter label={t("coordinator.needsYou.filterOutcomes", { defaultValue: "Filter decision outcomes" })} heading={t("coordinator.needsYou.outcomeHeading", { defaultValue: "Outcome" })} value={outcome} onChange={setOutcome}
+          options={[{ value: "", label: t("coordinator.needsYou.allOutcomes", { defaultValue: "All outcomes" }) }, ...DECISION_HISTORY_OUTCOME_OPTIONS.map(option => ({ ...option, label: t(`decisionHistory.filter.${option.value}`, { defaultValue: option.label }) })), { value: HANDLED_FOR_ME, label: t("coordinator.needsYou.handledForMe", { defaultValue: "Handled for me" }) }]} />
+        <InboxFilter<typeof sort> label={t("coordinator.needsYou.sortHistory", { defaultValue: "Sort decision history" })} heading={t("coordinator.needsYou.sortByHeading", { defaultValue: "Sort by" })} value={sort} onChange={setSort}
+          options={[{ value: "newest", label: t("attention.sort.newest", { defaultValue: "Newest first" }) }, { value: "oldest", label: t("attention.sort.oldest", { defaultValue: "Oldest first" }) }]} />
+        <InboxFilter label={t("coordinator.needsYou.historyFilterByAgent", { defaultValue: "Filter decision history by agent" })} heading={t("coordinator.needsYou.agentsHeading", { defaultValue: "Agents" })} value={agentId} onChange={setAgentId}
+          options={[{ value: "", label: t("coordinator.needsYou.allAgents", { defaultValue: "All agents" }) }, ...agents.map(agent => ({ value: agent.id, label: agent.name }))]} />
+        <InboxFilter label={t("coordinator.needsYou.historyFilterByProject", { defaultValue: "Filter decision history by project" })} heading={t("coordinator.needsYou.projectsHeading", { defaultValue: "Projects" })} value={projectId} onChange={setProjectId}
+          options={[{ value: "", label: t("coordinator.needsYou.allProjects", { defaultValue: "All projects" }) }, ...(projects.data ?? []).map(project => ({ value: project.id, label: project.name }))]} />
+        <InboxFilter<Group> label={t("coordinator.needsYou.historyGroup", { defaultValue: "Group decision history" })} heading={t("coordinator.needsYou.groupByHeading", { defaultValue: "Group by" })} value={groupBy} onChange={setGroupBy}
+          options={[{ value: "none", label: t("coordinator.needsYou.noGrouping", { defaultValue: "No grouping" }) }, { value: "task", label: t("coordinator.needsYou.byTask", { defaultValue: "By task" }) }, { value: "agent", label: t("coordinator.needsYou.byAgent", { defaultValue: "By agent" }) }, { value: "project", label: t("coordinator.needsYou.byProject", { defaultValue: "By project" }) }]} />
+      </div>
     </div>
+    {afterControls}
     {waiting ? <p role="status" className="text-sm text-muted-foreground">{t("coordinator.needsYou.loadingDecisions", { defaultValue: "Loading decisions…" })}</p> : null}
     {historyView.kind === "error" ? <QueryErrorState error={historyView.error} onRetry={historyView.retry} /> : null}
-    {!waiting && historyView.kind !== "error" && !items.length ? <div className="space-y-2 text-sm text-muted-foreground">
-      <p>{scope === "mine" && !search && !outcome && !agentId && !projectId ? t("coordinator.needsYou.noHandledYet", { defaultValue: "No decisions handled by you or for you yet." }) : t("coordinator.needsYou.noFilterMatches", { defaultValue: "No decisions match these filters." })}</p>
-      {scope === "mine" ? <Button variant="outline" size="sm" onClick={() => setScope("all")}>{t("coordinator.needsYou.showEveryoneDecisions", { defaultValue: "Show everyone's decisions" })}</Button> : null}
-    </div> : null}
-    <div className="space-y-4">{[...groups].map(([label, entries]) => <section key={label} className="space-y-3">{label ? <h3 className="text-sm font-medium text-muted-foreground">{label}</h3> : null}{entries.map((item) => <div key={item.id} className="space-y-1"><Receipt item={item} onOpen={navigate} userLabelMap={userLabelMap} /><p className="px-1 text-xs text-muted-foreground"><time dateTime={item.resolvedAt}>{new Date(item.resolvedAt).toLocaleString()}</time></p></div>)}</section>)}</div>
+    {!waiting && historyView.kind !== "error" && !items.length && <EmptyState placement="upper"
+      message={scope === "mine" && !search && !outcome && !agentId && !projectId ? t("coordinator.needsYou.noHandledYet", { defaultValue: "No decisions handled by you or for you yet." }) : t("coordinator.needsYou.noFilterMatches", { defaultValue: "No decisions match these filters." })}
+      action={scope === "mine" ? t("coordinator.needsYou.showEveryoneDecisions", { defaultValue: "Show everyone's decisions" }) : undefined}
+      onAction={() => setScope("all")}
+      hideActionIcon
+    />}
+    <div className="space-y-4">{[...groups].map(([label, entries]) => <section key={label} className="space-y-3">
+      {label && <h3 className="text-sm font-medium text-muted-foreground">{label}</h3>}
+      {entries.map(item => <Receipt key={item.id} item={item} onOpen={navigate} userLabelMap={userLabelMap} showTimestamp />)}
+    </section>)}</div>
     {history.hasNextPage ? <Button variant="outline" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>{history.isFetchingNextPage ? t("coordinator.needsYou.loadingMore", { defaultValue: "Loading…" }) : t("coordinator.needsYou.loadMoreDecisions", { defaultValue: "Load more decisions" })}</Button> : null}
   </div>;
 }

@@ -472,7 +472,7 @@ function MultiServiceBar({
                 <ChevronDown className="size-3 text-muted-foreground" />
               </button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-96 p-0" onOpenAutoFocus={(event) => event.preventDefault()}>
+            <PopoverContent align="end" className="w-96 max-w-(--sz-calc-4) p-0" onOpenAutoFocus={(event) => event.preventDefault()}>
               <div className="px-4 pb-1 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 {t("workspaceService.servicesHeading", { total: services.length, defaultValue: "Services · {{total}}" })}
               </div>
@@ -481,7 +481,7 @@ function MultiServiceBar({
                   <ServicePopoverRow key={entry.key} entry={entry} onAction={onAction} />
                 ))}
               </div>
-              <div className="flex items-center gap-1 border-t border-border px-4 py-2">
+              <div className="flex flex-wrap items-center gap-1 border-t border-border px-4 py-2">
                 <Button variant="ghost" size="xs" onClick={() => onAction("start", null)}>{t("workspaceService.startAll", { defaultValue: "Start all" })}</Button>
                 <Button variant="ghost" size="xs" onClick={() => onAction("stop", null)}>{t("workspaceService.stopAll", { defaultValue: "Stop all" })}</Button>
                 <Button variant="ghost" size="xs" onClick={() => onAction("restart", null)}>{t("workspaceService.restartAll", { defaultValue: "Restart all" })}</Button>

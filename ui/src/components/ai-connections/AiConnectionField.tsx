@@ -254,7 +254,7 @@ export function AiConnectionField({
             initialMethod={reconnecting?.method ?? method}
             fixedMethod={Boolean(reconnecting)}
             connectionId={reconnecting?.id}
-            name={reconnecting?.name ?? t("aiConnections.field.defaultName", { provider: provider === "anthropic" ? "Claude" : provider === "openai" ? "OpenAI" : provider === "xai" ? "Grok" : provider === "google" ? "Gemini" : provider === "github" ? "GitHub Copilot" : "OpenRouter", kind: method === "subscription" ? t("aiConnections.field.kind.subscription", { defaultValue: "subscription" }) : t("aiConnections.field.kind.api", { defaultValue: "API" }), defaultValue: "My {{provider}} {{kind}}" })}
+            name={reconnecting?.name ?? t("aiConnections.field.defaultName", { provider: provider === "anthropic" ? "Claude" : provider === "openai" ? "OpenAI" : provider === "xai" ? "Grok" : provider === "google" ? "Antigravity" : provider === "github" ? "GitHub Copilot" : "OpenRouter", kind: method === "subscription" ? t("aiConnections.field.kind.subscription", { defaultValue: "subscription" }) : t("aiConnections.field.kind.api", { defaultValue: "API" }), defaultValue: "My {{provider}} {{kind}}" })}
             ownership="personal"
             agentIds={agentId ? [agentId] : []}
             allAgents={allAgents}

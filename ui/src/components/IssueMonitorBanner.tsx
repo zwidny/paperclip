@@ -71,6 +71,8 @@ export interface MonitorSurfaceCopy {
   automaticChecksPaused?: boolean;
   checkUnavailable?: boolean;
   executionWait?: boolean;
+  /** Waiting for AI account usage; a reply rechecks usage instead of starting work outright. */
+  usageWait?: boolean;
 }
 
 /**
@@ -206,7 +208,7 @@ export function buildMonitorSurfaceCopy(
           defaultValue: "Usage recheck {{eta}} · {{absolute}} (your time)",
         }),
         monitorCopy(t, "monitorBanner.poolBannerMeta", {
-          defaultValue: "Tasks with a selected account keep it while waiting. Work resumes when usage permits.",
+          defaultValue: "Tasks with a selected account keep it while waiting. Work resumes when usage permits or the agent uses a different account.",
         }),
       ],
       stripMeta: [
@@ -220,6 +222,7 @@ export function buildMonitorSurfaceCopy(
         }),
       ],
       tone: "info",
+      usageWait: true,
     };
   }
 
@@ -478,6 +481,8 @@ export function IssueMonitorComposerStrip({
             ? t("monitorBanner.reviewThenVerify", { defaultValue: "Review on GitHub, then check status to have the agent verify the result." })
             : copy.workspaceWait || copy.executionWait
             ? t("monitorBanner.keepSendingWhileWaiting", { defaultValue: "You can keep sending instructions while the agent waits." })
+            : copy.usageWait
+            ? t("monitorBanner.replyRechecksUsage", { defaultValue: "Sending a reply checks usage again now. The agent starts as soon as usage is available." })
             : t("monitorBanner.replyWakesAgent", { defaultValue: "Sending a reply wakes the agent now — before the scheduled check." })}
         </p>
       ) : null}

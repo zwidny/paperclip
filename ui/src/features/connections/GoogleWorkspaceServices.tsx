@@ -8,10 +8,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { NativeSelect } from "@/components/ui/select";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { AppLogo } from "@/pages/apps/AppLogo";
-import { GOOGLE_WORKSPACE_PRIVACY_POLICY_URL, googleWorkspaceDataUseDisclosure } from "./googleWorkspaceDisclosure";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/i18n";
+
+export const GOOGLE_WORKSPACE_PRIVACY_POLICY_URL = "https://paperclip.ing/privacy";
 
 export function GoogleWorkspaceServiceFields({ value, onChange }: {
   value: GoogleWorkspaceServiceSelection;
@@ -103,26 +104,6 @@ export function GoogleWorkspaceServicesDialog(props: DialogProps) {
   return <ServicePicker {...props} initial={props.initial ?? (pendingScopes ? googleWorkspaceSelectionForScopes(pendingScopes) : existing ? googleWorkspaceSelectionForScopes(savedScopes) : undefined)} />;
 }
 
-function DataUseDisclosure({ selection }: { selection: GoogleWorkspaceServiceSelection }) {
-  const { t } = useTranslation();
-  const { access, use } = googleWorkspaceDataUseDisclosure(selection);
-  return <section aria-label={t("googleWorkspaceServices.dataUse.ariaLabel", { defaultValue: "How Paperclip uses your Google data" })} className="space-y-3 text-sm">
-    <div className="space-y-1">
-      <h3 className="font-medium">{t("googleWorkspaceServices.dataUse.agentsCanDo", { defaultValue: "What agents can do" })}</h3>
-      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">{access.map(line => <li key={line}>{line}</li>)}</ul>
-    </div>
-    <div className="space-y-1">
-      <h3 className="font-medium">{t("googleWorkspaceServices.dataUse.howUsed", { defaultValue: "How your data is used" })}</h3>
-      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">{use.map(line => <li key={line}>{line}</li>)}</ul>
-    </div>
-    <p className="text-muted-foreground">
-      <a href={GOOGLE_WORKSPACE_PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer" className="underline">
-        {t("googleWorkspaceServices.dataUse.privacyLink", { defaultValue: "Read our privacy policy, including how we meet Google's Limited Use requirements" })}<span className="sr-only">{t("googleWorkspaceServices.dataUse.opensInNewTab", { defaultValue: " (opens in a new tab)" })}</span>
-      </a>
-    </p>
-  </section>;
-}
-
 function ServicePicker({ onContinue, onCancel, initial = GOOGLE_WORKSPACE_DEFAULT_SELECTION }: DialogProps) {
   const { t } = useTranslation();
   const [selection, setSelection] = useState(initial);
@@ -134,9 +115,12 @@ function ServicePicker({ onContinue, onCancel, initial = GOOGLE_WORKSPACE_DEFAUL
         <DialogDescription className="sr-only">{t("googleWorkspaceServices.chooseServices", { defaultValue: "Choose the Google services to connect." })}</DialogDescription>
       </DialogHeader>
       <GoogleWorkspaceServiceFields value={selection} onChange={setSelection} />
-      {empty
-        ? <p role="status" className="text-xs text-muted-foreground">{t("googleWorkspaceServices.selectAtLeastOne", { defaultValue: "Select at least one service to continue." })}</p>
-        : <DataUseDisclosure selection={selection} />}
+      <p className="text-sm text-muted-foreground">
+        <a href={GOOGLE_WORKSPACE_PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer" className="underline">
+          {t("googleWorkspaceServices.dataUse.privacyLink", { defaultValue: "Read our privacy policy, including how we meet Google's Limited Use requirements" })}<span className="sr-only">{t("googleWorkspaceServices.dataUse.opensInNewTab", { defaultValue: " (opens in a new tab)" })}</span>
+        </a>
+      </p>
+      {empty && <p role="status" className="text-xs text-muted-foreground">{t("googleWorkspaceServices.selectAtLeastOne", { defaultValue: "Select at least one service to continue." })}</p>}
       <footer className="flex items-center justify-between gap-3 pt-4">
         <Button variant="ghost" onClick={() => onCancel(selection)}>{t("common.cancel", { defaultValue: "Cancel" })}</Button>
         <Button disabled={empty} onClick={() => onContinue(selection)}>{t("common.continue", { defaultValue: "Continue" })}</Button>

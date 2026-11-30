@@ -145,9 +145,9 @@ function ConfigurationEditor({ agent, initial, onDirtyChange, onSaved, onSavingC
       <p className="mt-2 text-muted-foreground">{t("agentAdvanced.changesSaveOrder", { defaultValue: "Changes save in this order. If one fails, earlier changes remain saved." })}</p>
     </details>}
     {(validation.error || error) && <p role="alert" className="whitespace-pre-wrap text-sm text-destructive">{validation.error || error}</p>}
-    <footer className="sticky bottom-0 z-10 flex items-center justify-between gap-3 border-t border-border bg-background py-4">
+    <footer className="mobile-nav-composer sticky bottom-(--tc-composer-bottom) z-20 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-background py-4 md:bottom-0">
       <Button variant="ghost" disabled={busy} onClick={() => { if (!operationPending.current) { operationPending.current = true; reload.mutate(); } }}>{t("agentAdvanced.reloadSaved", { defaultValue: "Reload saved" })}</Button>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
           {!save.isPending && !reload.isPending && dirty ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--agent-detail-dot-unsaved)" /> : null}
           {save.isPending ? t("agentAdvanced.savingProgress", { progress: progress || t("agentAdvanced.configurationFallback", { defaultValue: "configuration" }), defaultValue: "Saving: {{progress}}…" }) : reload.isPending ? t("agentAdvanced.loadingConfiguration", { defaultValue: "Loading configuration…" }) : dirty ? validation.document && !validation.changes.length ? t("agentAdvanced.noConfigurationChanges", { defaultValue: "No configuration changes" }) : t("config.unsavedChanges", { defaultValue: "Unsaved changes" }) : t("agentAdvanced.noUnsavedChanges", { defaultValue: "No unsaved changes" })}

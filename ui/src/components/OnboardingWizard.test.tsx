@@ -314,6 +314,26 @@ async function flushReact() {
   });
 }
 
+/** Flush a handful of times so a chain of query effects can settle. */
+async function settleReact(ticks = 12) {
+  for (let i = 0; i < ticks; i++) await flushReact();
+}
+
+/**
+ * Wait for the wizard to reach a piece of copy.
+ *
+ * The connect step now starts its work when a source is chosen rather than on a
+ * Connect press: a ready credential is verified and hired automatically, so a
+ * test that used to click its way forward has to wait for that work instead of
+ * finding the footer still offering the action.
+ */
+async function waitForCopy(text: string, ticks = 30) {
+  for (let i = 0; i < ticks; i++) {
+    await flushReact();
+    if (document.body.textContent?.includes(text)) return;
+  }
+}
+
 function renderWizardView(root: ReturnType<typeof createRoot>, queryClient: QueryClient) {
   return act(async () => {
     root.render(
@@ -402,6 +422,46 @@ function allowBrowserSignIn() {
   mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "present" });
 }
 
+/**
+ * Restore the login-route defaults the hoisted mocks declare.
+ *
+ * `beforeEach` resets these mocks (their implementations, not just call
+ * history) so a case that customizes one cannot leak into the next. The
+ * connect step's sign-in panel is mounted with `autoStart`, though, so it now
+ * starts a login on mount and needs the same defaults the panel was written
+ * against: a pending Claude setup-token session with an authorization URL, and
+ * a pending Codex device-code session with a prompt.
+ */
+function installDefaultLoginMocks() {
+  mockAgentsApi.startClaudeSetupTokenLogin.mockImplementation(async () => ({
+    sessionId: "claude-session-1",
+    status: "pending",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  }));
+  mockAgentsApi.getClaudeSetupTokenLoginStatus.mockImplementation(async () => ({
+    sessionId: "claude-session-1",
+    status: "pending",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  }));
+  mockAgentsApi.getClaudeSetupTokenLoginPrompt.mockImplementation(async () => ({
+    authorizationUrl: "https://claude.ai/oauth/authorize?code=true",
+    transportAdvisory: null,
+  }));
+  mockAgentsApi.cancelClaudeSetupTokenLogin.mockImplementation(async () => ({}));
+  mockAgentsApi.submitClaudeSetupTokenBrowserCode.mockImplementation(async () => ({}));
+  mockAgentsApi.completeClaudeSetupTokenLogin.mockImplementation(async () => ({ storedSessionId: "stored-1" }));
+  mockAgentsApi.startAdapterAuthLogin.mockImplementation(async () => ({
+    sessionId: "codex-session-1",
+    status: "pending",
+  }));
+  mockAgentsApi.getAdapterAuthLoginStatus.mockImplementation(async () => ({
+    sessionId: "codex-session-1",
+    status: "pending",
+    prompt: { url: "https://auth.openai.com/codex/device", code: "Q2RJ-E1YIF" },
+  }));
+  mockAgentsApi.cancelAdapterAuthLogin.mockImplementation(async () => ({}));
+}
+
 describe("OnboardingWizard restore-gate (stale localStorage across accounts)", () => {
   beforeEach(() => {
     managedApi.list.mockReset().mockResolvedValue({ currentUserId: "user-1", connections: [] });
@@ -462,6 +522,13 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       mockAgentsApi.startAdapterAuthLogin, mockAgentsApi.getAdapterAuthLoginStatus, mockAgentsApi.cancelAdapterAuthLogin]) {
       mock.mockReset();
     }
+    // The connect step now opens its sign-in panel as soon as a source is
+    // chosen (autoStart), so it starts a login on mount rather than only on a
+    // Connect press. `mockReset()` above drops the hoisted implementations,
+    // which left every panel starting against `undefined` and rendering its
+    // failure card. Restore the declared defaults so the panel can reach the
+    // pending/prompt state the cases below are about.
+    installDefaultLoginMocks();
     mockAgentsApi.getActiveClaudeSetupTokenLoginSession.mockReset();
     mockAgentsApi.getActiveClaudeSetupTokenLoginSession.mockRejectedValue(
       new ApiError("Not found", 404, null),
@@ -701,8 +768,11 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
 
       // Through Connect to Review, so the Mission-row assertion runs against
       // the checklist that actually renders it — stopping at the model step
-      // would let a Mission regression pass unseen.
-      await clickByText((t) => isArcPrimary(t));
+      // would let a Mission regression pass unseen. The ready credential is
+      // verified and hired as soon as the source is chosen now, so the test
+      // waits for Review rather than pressing a footer action that has already
+      // done its work.
+      await waitForCopy("is ready to work!");
       // The review step is the heading and the woken agent, nothing else: the
       // checklist that restated the walk in three rows is gone, and with it
       // the Mission row that could only render unchecked.
@@ -772,7 +842,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       await flushReact();
       await clickText((t) => isArcPrimary(t));
       await pickFirstSource(clickText);
-      await clickText((t) => isArcPrimary(t));
+      await waitForCopy("ada is ready to work!");
 
       expect(mockAgentsApi.list).toHaveBeenCalledWith("company-new");
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
@@ -855,7 +925,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       await flushReact();
       await clickText((t) => isArcPrimary(t));
       await pickFirstSource(clickText);
-      await clickText((t) => isArcPrimary(t));
+      await waitForCopy("is ready to work!");
 
       expect(mockAgentsApi.hire).toHaveBeenCalled();
       // The mock is declared with no parameters, so index the call rather than
@@ -1062,9 +1132,11 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         ],
         testedAt: new Date().toISOString(),
       });
-      const { root, clickByText } = await openConnectStep();
+      const { root } = await openConnectStep();
 
-      await clickByText((t) => isArcPrimary(t));
+      // The ready credential is verified on the choice now; the warn still has
+      // to block the hire before any footer press could.
+      await settleReact();
 
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
       expect(document.body.textContent).toContain(
@@ -1090,9 +1162,9 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         ],
         testedAt: new Date().toISOString(),
       });
-      const { root, clickByText } = await openConnectStep();
+      const { root } = await openConnectStep();
 
-      await clickByText((t) => isArcPrimary(t));
+      await waitForCopy("is ready to work!");
 
       expect(mockAgentsApi.hire).toHaveBeenCalled();
 
@@ -1287,12 +1359,13 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       });
       const { root, clickByText } = await openConnectStep();
 
-      await clickByText((t) => isArcPrimary(t));
+      // The ready credential is verified as soon as the source is chosen, so
+      // the first probe has already happened by the time the helper returns.
       expect(mockAgentsApi.testEnvironment).toHaveBeenCalledTimes(1);
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
 
-      // A second Connect must not treat the first (cached) blocking result as
-      // reusable — it re-probes, and the create path stays closed.
+      // A retry must not treat the first (cached) blocking result as reusable —
+      // it re-probes, and the create path stays closed.
       await clickByText((t) => isArcPrimary(t));
       expect(mockAgentsApi.testEnvironment).toHaveBeenCalledTimes(2);
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
@@ -1348,9 +1421,9 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       // The default `beforeEach` mock already rejects with a 404 `ApiError`,
       // matching "no stored value" — asserted explicitly here to pin the
       // scenario this test is named for.
-      const { root, clickByText } = await openConnectStep();
+      const { root } = await openConnectStep();
 
-      await clickByText((t) => isArcPrimary(t));
+      await settleReact();
 
       expect(mockAgentsApi.testEnvironment).toHaveBeenCalled();
       const testArgs = mockAgentsApi.testEnvironment.mock.calls.at(-1) as unknown[];
@@ -2773,15 +2846,14 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         "Connect must not advance a question the step has not visibly asked",
       ).toBe(true);
 
-      // And it opens again the moment the customer answers it themselves.
+      // And answering the question starts the flow: the ready credential is
+      // verified and hired, so the step advances rather than waiting behind a
+      // gate that the visible choice has already opened.
       await act(async () => {
         tiles[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
-      for (let i = 0; i < 5; i++) await flushReact();
-      const ctaAfter = [...document.body.querySelectorAll("button")].find(
-        (b) => isArcPrimary(b.textContent?.trim() ?? ""),
-      );
-      expect(ctaAfter!.hasAttribute("disabled")).toBe(false);
+      await waitForCopy("is ready to work!");
+      expect(mockAgentsApi.hire).toHaveBeenCalled();
 
       await act(async () => root.unmount());
     });
@@ -3001,7 +3073,16 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       expect(mockAgentsApi.update).toHaveBeenCalledWith(setupId, expect.objectContaining({
         adapterConfig: { model: "gpt-5.4" }, runtimeConfig: expect.objectContaining({ heartbeat: expect.objectContaining({ enabled: false }) }),
       }), "company-new");
-      expect(mockAgentsApi.hire).not.toHaveBeenCalled();
+      // The ready credential now verifies and hires on the choice, so the
+      // ordering is the assertion: the model is saved to the setup record
+      // before the hire that carries it.
+      expect(mockAgentsApi.hire).toHaveBeenCalled();
+      const saveCalls = mockAgentsApi.update.mock.calls;
+      const saveIndex = saveCalls.findIndex(([id, body]) => id === setupId && (body as { adapterConfig?: { model?: string } }).adapterConfig?.model === "gpt-5.4");
+      expect(saveIndex).toBeGreaterThanOrEqual(0);
+      expect(mockAgentsApi.update.mock.invocationCallOrder[saveIndex]!).toBeLessThan(
+        mockAgentsApi.hire.mock.invocationCallOrder[0]!,
+      );
       await act(async () => root.unmount());
     });
 
@@ -3152,11 +3233,11 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       await act(async () => root.unmount());
     });
 
-    it("starts the claude_local sign-in on Connect when the signal reports no ready credential", async () => {
+    it("starts the claude_local sign-in when the signal reports no ready credential", async () => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "absent" });
       const { root } = await openStep4({ adapterType: "claude_local" });
 
-      // Nothing before the press. The card *is* the sign-in now, so it does not
+      // Nothing before the answer. The card *is* the sign-in now, so it does not
       // exist until the step has been asked to start one — which is the whole
       // difference between this step and the one it replaced.
       expect(mockAgentsApi.startClaudeSetupTokenLogin).not.toHaveBeenCalled();
@@ -3164,20 +3245,20 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       await pickSource(/Claude/);
 
       expect(mockAgentsApi.startClaudeSetupTokenLogin).toHaveBeenCalled();
-      // Connect started a sign-in rather than hiring. The ordering is the point:
-      // a hire here would create an agent with no credential to run on.
+      // The choice started a sign-in rather than hiring. The ordering is the
+      // point: a hire here would create an agent with no credential to run on.
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
       expect(document.body.textContent).toContain(
-        "Sign in to Claude then come back and enter authorization code",
+        "Sign into your Claude account and copy the authorization code.",
       );
 
       await act(async () => root.unmount());
     });
 
-    it("collapses the row to the chosen source and walks the button through the sign-in", async () => {
+    it("collapses the row to the chosen source and keeps the footer passive through the sign-in", async () => {
       // The sequence, end to end, as the step actually runs it: the row is the
-      // question, answering it starts the sign-in, and the button reports where
-      // that has got to rather than offering an action it cannot perform.
+      // question, answering it starts the sign-in, and the footer stays a
+      // disabled Next while the card carries the sign-in action.
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "absent" });
       const { root } = await openStep4({ adapterType: "claude_local" });
 
@@ -3202,8 +3283,10 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       expect(rowCentred()).toBe(true);
       expect(mockAgentsApi.startClaudeSetupTokenLogin).toHaveBeenCalled();
 
-      // And the button has become the sign-in rather than a step advance.
-      expect(cta()).toBe("Sign in to Claude");
+      // The footer no longer becomes the sign-in: the provider card carries it,
+      // and Next stays disabled so the sequence is not cut short by a press.
+      expect(cta()).toBe("Next");
+      expect([...document.body.querySelectorAll("button")].pop()!.disabled).toBe(true);
 
       // Back unwinds rather than leaving the step: the row is a question again.
       const back = [...document.body.querySelectorAll("button")].find((b) =>
@@ -3222,11 +3305,9 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
     });
 
     it.each([
-      ["claude_local", /Claude/, "claude.ai", "link"],
-      ["claude_local", /Claude/, "claude.ai", "button"],
-      ["codex_local", /OpenAI/, "auth.openai.com", "link"],
-      ["codex_local", /OpenAI/, "auth.openai.com", "button"],
-    ] as const)("shows the provider waiting state after the %s %s %s %s opens sign-in", async (adapterType, source, host, control) => {
+      ["claude_local", /Claude/, "claude.ai"],
+      ["codex_local", /OpenAI/, "auth.openai.com"],
+    ] as const)("keeps the footer passive after the %s sign-in opens", async (adapterType, source, host) => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "absent" });
       const { root } = await openStep4({ adapterType });
       await pickSource(source);
@@ -3234,20 +3315,20 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       try {
         const link = document.body.querySelector(`a[href*="${host}"]`) as HTMLAnchorElement;
         expect(link.target).toBe("_blank");
-        await act(async () => {
-          if (control === "link") link.click();
-          else [...document.body.querySelectorAll("button")].at(-1)!.click();
-        });
+        await act(async () => link.click());
         expect(open).toHaveBeenCalledExactlyOnceWith(link.href, "_blank", "noreferrer,noopener");
+        // The footer does not report the wait any more: it is a passive Next
+        // throughout a subscription sign-in, so neither pressing it nor the
+        // wizard shortcut may start a second sign-in.
         const primary = [...document.body.querySelectorAll("button")].at(-1)!;
-        expect(primary.textContent?.trim()).toBe(adapterType === "codex_local" ? "Waiting for auth…" : "Waiting for code…");
+        expect(primary.textContent?.trim()).toBe("Next");
         expect(primary.disabled).toBe(true);
         await act(async () => primary.click());
         await act(async () => document.querySelector('[data-testid="onboarding-wizard"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })));
         expect(open).toHaveBeenCalledTimes(1);
         await act(async () => link.click());
         expect(open).toHaveBeenNthCalledWith(2, link.href, "_blank", "noreferrer,noopener");
-        expect(primary.textContent?.trim()).toBe(adapterType === "codex_local" ? "Waiting for auth…" : "Waiting for code…");
+        expect(primary.textContent?.trim()).toBe("Next");
         expect(primary.disabled).toBe(true);
         if (adapterType === "claude_local") expect((document.querySelector('input[aria-label="Authorization code"]') as HTMLInputElement).disabled).toBe(false);
         expect(mockAgentsApi.hire).not.toHaveBeenCalled();
@@ -3258,7 +3339,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       }
     });
 
-    it.each([false, true])("submits a code inserted without a paste event from the footer (opened link: %s)", async openedLink => {
+    it.each([false, true])("submits a code inserted without a paste event from its field (opened link: %s)", async openedLink => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "absent" });
       const { root } = await openStep4({ adapterType: "claude_local" });
       await pickSource(/Claude/);
@@ -3269,13 +3350,18 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         const field = document.body.querySelector('input[aria-label="Authorization code"]') as HTMLInputElement;
         await act(async () => setControlledValue(field, "authorization-code"));
         expect(mockAgentsApi.submitClaudeSetupTokenBrowserCode).not.toHaveBeenCalled();
+        // The footer no longer offers Submit code; typing is answered by Enter
+        // in the field, the same key press that used to submit it.
         const primary = [...document.body.querySelectorAll("button")].at(-1)!;
-        expect(primary.textContent?.trim()).toBe("Submit code");
-        expect(primary.disabled).toBe(false);
-        await act(async () => { primary.click(); primary.click(); });
+        expect(primary.textContent?.trim()).toBe("Next");
+        expect(primary.disabled).toBe(true);
+        await act(async () => {
+          field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+          field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        });
         expect(mockAgentsApi.submitClaudeSetupTokenBrowserCode).toHaveBeenCalledExactlyOnceWith("company-new", "claude-session-1", "authorization-code");
         expect(open).not.toHaveBeenCalled();
-        expect([...document.body.querySelectorAll("button")].at(-1)!.textContent?.trim()).toBe("Connecting");
+        expect([...document.body.querySelectorAll("button")].at(-1)!.textContent?.trim()).toBe("Next");
         expect(mockAgentsApi.startClaudeSetupTokenLogin).toHaveBeenCalledTimes(1);
         expect(mockAgentsApi.hire).not.toHaveBeenCalled();
       } finally {
@@ -3303,7 +3389,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       }
     });
 
-    it.each([{ metaKey: true }, { ctrlKey: true }])("submits the code with the wizard shortcut while waiting (%j)", async modifier => {
+    it.each([{ metaKey: true }, { ctrlKey: true }])("submits the code from its field with a modifier held while waiting (%j)", async modifier => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "absent" });
       const { root } = await openStep4({ adapterType: "claude_local" });
       await pickSource(/Claude/);
@@ -3313,8 +3399,10 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         open.mockClear();
         const field = document.body.querySelector('input[aria-label="Authorization code"]') as HTMLInputElement;
         await act(async () => setControlledValue(field, "authorization-code"));
-        const wizard = document.querySelector('[data-testid="onboarding-wizard"]')!;
-        await act(async () => wizard.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier })));
+        // The wizard-level shortcut is gated on the footer, which is a passive
+        // Next during a subscription sign-in. The field's own Enter handler is
+        // the submit path, and it still honours a modifier.
+        await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier })));
         expect(mockAgentsApi.submitClaudeSetupTokenBrowserCode).toHaveBeenCalledExactlyOnceWith("company-new", "claude-session-1", "authorization-code");
         expect(open).not.toHaveBeenCalled();
         expect(mockAgentsApi.hire).not.toHaveBeenCalled();
@@ -3324,7 +3412,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       }
     });
 
-    it("withdraws the footer submit action when the code is cleared or the card is closed", async () => {
+    it("keeps the footer passive and submits nothing when the code is cleared or the card is closed", async () => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "absent" });
       const { root } = await openStep4({ adapterType: "claude_local" });
       await pickSource(/Claude/);
@@ -3332,9 +3420,10 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       await act(async () => (document.body.querySelector('a[href*="claude.ai"]') as HTMLAnchorElement).click());
       await act(async () => setControlledValue(field, "authorization-code"));
       const primary = () => [...document.body.querySelectorAll("button")].at(-1)!;
-      expect(primary().textContent?.trim()).toBe("Submit code");
+      expect(primary().textContent?.trim()).toBe("Next");
+      expect(primary().disabled).toBe(true);
       await act(async () => setControlledValue(field, ""));
-      expect(primary().textContent?.trim()).toBe("Waiting for code…");
+      expect(primary().textContent?.trim()).toBe("Next");
       expect(primary().disabled).toBe(true);
       await act(async () => setControlledValue(field, "authorization-code"));
       const back = [...document.body.querySelectorAll("button")].find(button => button.textContent?.trim().startsWith("Back"))!;
@@ -3387,13 +3476,11 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       // As dots. The code is kept so the customer can see the paste landed,
       // and that is all the field needs to show of it.
       expect(field!.type).toBe("password");
-      // And the button answers the paste itself. The status here never reaches
-      // authenticated, so this is "Connecting" before any server confirmation —
-      // waiting for that left about a second of a button still reading
-      // "Waiting for code" after the code had gone in.
+      // The footer does not report the paste: it stays the passive Next that
+      // every subscription step shows, while the card owns the sequence.
       expect(
         [...document.body.querySelectorAll("button")].pop()?.textContent?.trim(),
-      ).toBe("Connecting");
+      ).toBe("Next");
 
       await act(async () => root.unmount());
     });
@@ -3419,9 +3506,11 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
 
       const cta = () =>
         [...document.body.querySelectorAll("button")].pop()?.textContent?.trim();
-      // The paste really did start Connecting; without this the assertion
-      // below would hold for a flow that never got that far.
-      expect(cta(), "the paste should have started Connecting").toBe("Connecting");
+      // The paste really did start the sequence; without this the assertion
+      // below would hold for a flow that never got that far. The footer stays
+      // passive, so the submit itself is what proves it.
+      expect(mockAgentsApi.submitClaudeSetupTokenBrowserCode).toHaveBeenCalledTimes(1);
+      expect(cta()).toBe("Next");
 
       await act(async () => {
         await new Promise((resolve) => window.setTimeout(resolve, CONNECTED_HOLD_MS + 400));
@@ -3429,7 +3518,8 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       for (let i = 0; i < 4; i++) await flushReact();
 
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
-      expect(cta()).toBe("Connecting");
+      expect(cta()).toBe("Next");
+      expect([...document.body.querySelectorAll("button")].pop()!.disabled).toBe(true);
 
       await act(async () => root.unmount());
     });
@@ -3447,7 +3537,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
 
       const cta = () =>
         [...document.body.querySelectorAll("button")].pop()?.textContent?.trim();
-      expect(cta()).toBe("Sign in to Claude");
+      expect(cta()).toBe("Next");
 
       const field = document.body.querySelector(
         'input[aria-label="Authorization code"]',
@@ -3521,12 +3611,12 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         }
         for (let i = 0; i < 12; i++) await flushReact();
         expect(mockAgentsApi.startClaudeSetupTokenLogin).toHaveBeenCalledTimes(startsBeforeRetry + 1);
-        expect(primary().textContent?.trim()).toBe("Sign in to Claude");
+        expect(primary().textContent?.trim()).toBe("Next");
         const field = document.querySelector('input[aria-label="Authorization code"]') as HTMLInputElement;
         expect(field.value).toBe("");
         expect(document.querySelector('[role="alert"]')).toBeNull();
         await act(async () => setControlledValue(field, "fresh-code"));
-        await act(async () => primary().click());
+        await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
         expect(mockAgentsApi.submitClaudeSetupTokenBrowserCode).toHaveBeenLastCalledWith("company-new", "claude-session-2", "fresh-code");
         expect(mockAgentsApi.hire).not.toHaveBeenCalled();
       } finally {
@@ -3557,7 +3647,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         activeApi.mockRejectedValue(new ApiError("Not found", 404, null));
         await act(async () => primary().click());
         for (let i = 0; i < 12; i++) await flushReact();
-        expect(primary().textContent?.trim()).toBe(claude ? "Sign in to Claude" : "Sign in to OpenAI");
+        expect(primary().textContent?.trim()).toBe("Next");
         expect(mockAgentsApi.hire).not.toHaveBeenCalled();
       } finally {
         await act(async () => root.unmount());
@@ -3581,7 +3671,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         await act(async () => primary().click());
         for (let i = 0; i < 12; i++) await flushReact();
         expect(mockAgentsApi.startClaudeSetupTokenLogin).toHaveBeenCalledTimes(2);
-        expect(primary().textContent?.trim()).toBe("Sign in to Claude");
+        expect(primary().textContent?.trim()).toBe("Next");
       } finally {
         await act(async () => root.unmount());
       }
@@ -3602,7 +3692,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         for (let i = 0; i < 12; i++) await flushReact();
         expect(mockAgentsApi.cancelAdapterAuthLogin).toHaveBeenCalledExactlyOnceWith("company-new", "codex_local", "codex-session-1");
         expect(mockAgentsApi.startAdapterAuthLogin).toHaveBeenCalledTimes(2);
-        expect(primary().textContent?.trim()).toBe("Sign in to OpenAI");
+        expect(primary().textContent?.trim()).toBe("Next");
         expect(document.body.textContent).toContain("FRESH-CODE");
         expect(mockAgentsApi.hire).not.toHaveBeenCalled();
       } finally {
@@ -3637,7 +3727,9 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       const cta = () =>
         [...document.body.querySelectorAll("button")].pop()?.textContent?.trim();
       expect(mockAgentsApi.submitClaudeSetupTokenBrowserCode).toHaveBeenCalledTimes(1);
-      expect(cta(), "the paste should have started Connecting").toBe("Connecting");
+      // The paste really did start the sequence; the footer stays its passive
+      // Next throughout, so the submit is the evidence.
+      expect(cta()).toBe("Next");
 
       // Hold the exit open so the refusal lands inside it. Without a
       // `matchMedia` to ask, every beat collapses to zero and the exit would be
@@ -3729,7 +3821,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         expect(mockAgentsApi.completeClaudeSetupTokenLogin).toHaveBeenCalledTimes(1);
         const cta = () =>
           [...document.body.querySelectorAll("button")].pop()?.textContent?.trim();
-        expect(cta()).toBe("Sign in to Claude");
+        expect(cta()).toBe("Next");
 
         // Hold the exit open, as above, so the success lands inside it.
         Object.defineProperty(window, "matchMedia", {
@@ -3839,17 +3931,22 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       expect(mockAgentsApi.startClaudeSetupTokenLogin).not.toHaveBeenCalled();
 
       const cta = [...document.body.querySelectorAll("button")].pop()!;
-      expect(cta.textContent?.trim()).toBe("Sign in to OpenAI");
+      // The footer stays a passive Next throughout the subscription sign-in.
+      expect(cta.textContent?.trim()).toBe("Next");
+      expect(cta.disabled).toBe(true);
       // The code is the card's own content, and it arrives with the URL.
       expect(document.body.textContent).toContain("Q2RJ-E1YIF");
-      // The button is the whole point: its destination is the URL the panel
-      // reports, so an unreported prompt leaves it reading like an offer and
-      // refusing the press. The label alone does not catch that — the phase can
-      // reach `ready` before the signal resolves, which names the button
-      // without enabling it.
-      expect(cta.hasAttribute("disabled"), "the sign-in should be pressable").toBe(
-        false,
-      );
+      // The card's sign-in link is the whole point: its destination is the URL
+      // the panel reports, so an unreported prompt leaves the card without a
+      // working link. Pressing it must open exactly the reported address.
+      const link = document.body.querySelector('a[href*="auth.openai.com"]') as HTMLAnchorElement;
+      expect(link, "the card should offer its sign-in link").toBeTruthy();
+      expect(link.textContent?.trim()).toBe("Sign in");
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      try {
+        await act(async () => link.click());
+        expect(open).toHaveBeenCalledExactlyOnceWith(link.href, "_blank", "noreferrer,noopener");
+      } finally { open.mockRestore(); }
 
       await act(async () => root.unmount());
     });
@@ -3874,9 +3971,10 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
 
       const cta = () =>
         [...document.body.querySelectorAll("button")].pop()?.textContent?.trim();
-      expect(cta(), "success should have taken the button to the hold").toBe(
-        "Connecting",
-      );
+      // The footer is the passive Next either side of the hold; the sign-in
+      // succeeded because the panel completed, not because the label changed.
+      expect(cta()).toBe("Next");
+      expect(mockAgentsApi.completeClaudeSetupTokenLogin).toHaveBeenCalled();
 
       const back = [...document.body.querySelectorAll("button")].find((b) =>
         b.textContent?.trim().startsWith("Back"),
@@ -3947,10 +4045,11 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       expect(mockAgentsApi.hire).toHaveBeenCalled();
       expect(document.body.textContent).not.toContain("Environment test identity");
       expect(document.body.textContent).not.toContain("Warnings");
-      // And the button goes on saying what is happening rather than going quiet.
+      // And the footer stays a passive Next rather than claiming a label the
+      // subscription sequence no longer owns.
       expect(
         [...document.body.querySelectorAll("button")].pop()?.textContent?.trim(),
-      ).toBe("Connecting…");
+      ).toBe("Next");
 
       await act(async () => finishHire({ agent: { id: "agent-1" }, approval: null }));
       for (let i = 0; i < 6; i++) await flushReact();
@@ -4016,7 +4115,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       }
     });
 
-    it("starts the codex_local sign-in on Connect when the signal cannot decide", async () => {
+    it("starts the codex_local sign-in when the signal cannot decide", async () => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "unknown" });
       const { root } = await openStep4({ adapterType: "codex_local" });
 
@@ -4029,16 +4128,18 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       // The displayed-code login hands a code over rather than taking one back,
       // so both halves of it have to reach the screen.
       expect(document.body.textContent).toContain(
-        "Sign in to OpenAI by providing the authorization code below",
+        "1. Sign into your OpenAI account.",
+      );
+      expect(document.body.textContent).toContain(
+        "2. Enter the code below in the sign-in window.",
       );
       expect(document.body.textContent).toContain("Q2RJ-E1YIF");
 
-      // The link lives inside the sentence now rather than in a row of its own,
-      // and points at the same address the step's button opens — it is the
-      // path for anyone finishing the sign-in in another browser.
+      // The sign-in action sits beside the code rather than in the footer, and
+      // points at the address the panel reported.
       const link = document.body.querySelector('a[href*="auth.openai.com"]');
       expect(link, "the sign-in link should be in the instruction").toBeTruthy();
-      expect(link!.textContent).toBe("Sign in to OpenAI");
+      expect(link!.textContent?.trim()).toBe("Sign in");
 
       // And the code sits below the sentence carrying it.
       const code = [...document.body.querySelectorAll("span")].find(
@@ -4337,7 +4438,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
 
       await pickSource(/Claude/);
 
-      expect(document.body.textContent).toContain("Sign in to Claude then come back and enter authorization code");
+      expect(document.body.textContent).toContain("Sign into your Claude account and copy the authorization code.");
       expect(document.body.textContent).not.toContain("Use saved login");
       expect(mockAgentsApi.startClaudeSetupTokenLogin).toHaveBeenCalledTimes(1);
 
@@ -4358,19 +4459,18 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       await act(async () => root.unmount());
     });
 
-    it("hires on Connect, with no sign-in, when the signal reports a ready credential", async () => {
+    it("hires without a sign-in when the signal reports a ready credential", async () => {
       mockAgentsApi.getAdapterAuthSignal.mockResolvedValue({ status: "present" });
       const { root } = await openStep4({ adapterType: "claude_local" });
 
-      // Answer the row, then press: with a credential already in place there is
-      // no sign-in to run, so the button goes straight to the hire.
+      // Answer the row: with a credential already in place there is no sign-in
+      // to run, so verification and the hire start on the choice itself.
       await pickSource(/Claude/);
-      await pressArcPrimary();
+      await waitForCopy("is ready to work!");
 
       // The positive half is what makes this a test: a source that is already
-      // signed in goes straight to the hire, so Connect keeps its old meaning
-      // wherever there is no sign-in to do. Asserting only the absence of a
-      // card would pass just as well if the button had stopped working.
+      // signed in goes straight to the hire. Asserting only the absence of a
+      // card would pass just as well if the flow had stopped working.
       expect(mockAgentsApi.hire).toHaveBeenCalled();
       expect(mockAgentsApi.startClaudeSetupTokenLogin).not.toHaveBeenCalled();
 
@@ -4605,8 +4705,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         await settle();
       }
       function expectTesting() {
-        expect(button("Testing…").disabled).toBe(true);
-        expect(button("Testing…").querySelector("svg.animate-spin")).not.toBeNull();
+        expect(button("Next").disabled).toBe(true);
         expect([...document.body.querySelectorAll('[role="status"]')].some(e => e.textContent === "Testing connection…")).toBe(true);
         expect(document.body.querySelector('[aria-label="Saved subscription"]')).toBeNull();
         expect(document.body.textContent).not.toContain("Run this in a terminal");
@@ -4629,8 +4728,10 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
           await settle();
           expect(document.body.querySelector('[aria-label="Runner"]')).toBeNull();
           expect([...document.body.querySelectorAll("summary")].some(summary => summary.textContent === "Advanced")).toBe(false);
-          expect(button("Connect").disabled).toBe(true);
-          await act(async () => button("Connect").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
+          // The footer is a passive Next while a subscription sign-in is
+          // running; the sign-in action lives in the provider card.
+          expect(button("Next").disabled).toBe(true);
+          await act(async () => button("Next").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
           await settle();
           expect(mockAgentsApi.testEnvironment).not.toHaveBeenCalled();
           expect(mockAgentsApi.hire).not.toHaveBeenCalled();
@@ -4808,9 +4909,9 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         const { root, queryClient } = await openStep4({ adapterType });
         try {
           await pickSource(label);
-          expect(document.body.textContent).toContain("Sign in to");
+          expect(document.body.textContent).toContain("Sign into your");
           expect(document.body.textContent).not.toContain("Run this in a terminal");
-          expect(button("Connect").disabled).toBe(true);
+          expect(button("Next").disabled).toBe(true);
           await detected();
           expectTesting();
           // The saved account can become visible while its hello test is pending.
@@ -4881,8 +4982,8 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
           await settle();
           expect(mockAgentsApi.testEnvironment).not.toHaveBeenCalled();
           expect(mockAgentsApi.hire).not.toHaveBeenCalled();
-          expect(document.body.textContent).toContain("Sign in to");
-          expect(button("Connect").disabled).toBe(true);
+          expect(document.body.textContent).toContain("Sign into your");
+          expect(button("Next").disabled).toBe(true);
         } finally { await act(async () => root.unmount()); }
       });
 
@@ -4983,8 +5084,8 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         try {
           await pickSource(label);
           expect(mockAgentsApi.testEnvironment).not.toHaveBeenCalled();
-          expect(button("Connect").disabled).toBe(true);
-          await click("Connect");
+          expect(button("Next").disabled).toBe(true);
+          await click("Next");
           await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
           expect(managedApi.connectLocal).not.toHaveBeenCalled();
           expect(mockAgentsApi.testEnvironment).not.toHaveBeenCalled();
@@ -5003,7 +5104,9 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         try {
           await pickSource(/OpenAI/);
           await detected();
-          expect(button("Connecting…").disabled).toBe(true);
+          // Saving a login is part of the subscription sequence, so the footer
+          // stays its passive Next; the card reports the work instead.
+          expect(button("Next").disabled).toBe(true);
           expect(document.body.textContent).not.toContain("Run this in a terminal");
           await act(async () => saved({ connectionId: "local-connection", grantId: "local-grant" }));
           await settle();
@@ -5069,13 +5172,15 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       mockInstanceSettingsApi.get.mockResolvedValue({ defaultEnvironmentId: null });
       const { root } = await openStep4({ adapterType: "claude_local" });
       await pickSource(/Claude/);
-      expect(document.body.textContent).toContain("Sign in to Claude then come back and enter authorization code");
+      expect(document.body.textContent).toContain("Sign into your Claude account and copy the authorization code.");
       expect(document.body.textContent).not.toContain("claude auth login");
       expect(document.body.textContent).not.toContain("No managed sandbox");
       expect(mockAgentsApi.startClaudeSetupTokenLogin).not.toHaveBeenCalled();
-      const connect = [...document.body.querySelectorAll("button")].find(b => b.textContent?.trim().startsWith("Connect"));
-      expect(connect).toBeTruthy();
-      expect(connect!.disabled).toBe(true);
+      // The footer is the passive Next of a subscription step; the card owns
+      // the sign-in, and the paste is what answers it.
+      const cta = [...document.body.querySelectorAll("button")].pop()!;
+      expect(cta.textContent?.trim()).toBe("Next");
+      expect(cta.disabled).toBe(true);
       const code = document.body.querySelector('input[aria-label="Authorization code"]')!;
       const paste = new Event("paste", { bubbles: true, cancelable: true });
       Object.defineProperty(paste, "clipboardData", { value: { getData: () => "fixture-authorization-code" } });
@@ -5133,7 +5238,7 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       // shows the login already running.
       expect(mockAgentsApi.startClaudeSetupTokenLogin).not.toHaveBeenCalled();
       expect(document.body.textContent).toContain(
-        "Sign in to Claude then come back and enter authorization code",
+        "Sign into your Claude account and copy the authorization code.",
       );
 
       await act(async () => root.unmount());

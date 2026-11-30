@@ -219,7 +219,7 @@ export function Sidebar() {
 
         <SidebarSection label={t("nav.sections.company", { defaultValue: "Company" })} collapsible={{ open: companyOpen, onOpenChange: setCompanyOpen }}>
           <SidebarNavItem to="/org" label={t("nav.org", { defaultValue: "Org" })} icon={Network} />
-          {showApps ? <SidebarNavItem to="/apps" label={t("nav.connectors", { defaultValue: "Connectors" })} icon={Unplug} /> : null}
+          {showApps ? <SidebarNavItem to="/apps" label={t("nav.plugins", { defaultValue: "Plugins" })} icon={Unplug} /> : null}
           <SidebarNavItem to="/timeline" label={t("nav.timeline", { defaultValue: "Timeline" })} icon={GanttChartSquare} />
           <SidebarNavItem to="/costs" label={t("nav.costs", { defaultValue: "Costs" })} icon={DollarSign} />
           {/* One entry — /audit merged into the rich Activity feed (PAP-16302). */}

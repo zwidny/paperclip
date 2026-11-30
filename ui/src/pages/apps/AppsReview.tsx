@@ -1,8 +1,12 @@
 import { useEffect } from "react";
 import { useTranslation } from "@/i18n";
+import { ArrowLeft } from "lucide-react";
+import { Link } from "@/lib/router";
+import { Button } from "@/components/ui/button";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useCompany } from "@/context/CompanyContext";
 import { ReviewQueueCard } from "./ReviewQueueCard";
+import { useReviewQueue } from "./useReviewCount";
 
 /**
  * Review — the "decisions waiting on you" inbox (PAP-12371, Finding B).
@@ -18,29 +22,43 @@ export function AppsReview() {
   const { t } = useTranslation();
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
+  const queue = useReviewQueue();
 
   useEffect(() => {
     setBreadcrumbs([
-      { label: "Connectors", href: "/apps" },
-      { label: "Review" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
+      { label: t("appsReview.title", { defaultValue: "Reviews" }) },
     ]);
     return () => setBreadcrumbs([]);
-  }, [setBreadcrumbs]);
+  }, [setBreadcrumbs, t]);
 
   if (!selectedCompanyId) {
     return <div className="p-6 text-sm text-muted-foreground">{t("appsReview.selectOrganization", { defaultValue: "Select an organization to review approvals." })}</div>;
   }
 
   return (
-    <div className="max-w-3xl space-y-6 pb-12">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight">{t("appsReview.title", { defaultValue: "Review" })}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("appsReview.description", { defaultValue: "Actions your agents want to run that need your OK first. Approve, always-allow, or decline." })}
-        </p>
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 pb-16">
+      <header className="flex flex-col gap-3">
+        <Button asChild variant="ghost" size="sm" className="-ml-3 h-8 self-start text-muted-foreground">
+          <Link to="/apps"><ArrowLeft className="size-4" aria-hidden />{t("nav.plugins", { defaultValue: "Plugins" })}</Link>
+        </Button>
+        <div className="flex flex-col gap-1">
+          <h1 className="text-2xl leading-8 font-semibold tracking-tight text-foreground">{t("appsReview.title", { defaultValue: "Reviews" })}</h1>
+          {queue.loaded ? (
+            <p className="text-sm leading-5 text-muted-foreground">
+              {queue.count === 0
+                ? t("appsReview.nothingWaiting", { defaultValue: "Nothing is waiting on you." })
+                : t("appsReview.waiting", {
+                    count: queue.count,
+                    defaultValue_one: "{{count}} request from your plugins is waiting on you.",
+                    defaultValue_other: "{{count}} requests from your plugins are waiting on you.",
+                  })}
+            </p>
+          ) : null}
+        </div>
       </header>
 
-      <ReviewQueueCard emptyState="reassure" heading="Waiting for your OK" />
+      <ReviewQueueCard layout="decisions" />
     </div>
   );
 }

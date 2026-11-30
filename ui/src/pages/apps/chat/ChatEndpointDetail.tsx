@@ -293,7 +293,7 @@ export function ChatEndpointDetail() {
   useEffect(() => {
     if (!endpoint || !activeTab) return;
     setBreadcrumbs([
-      { label: t("chatDetail.breadcrumbConnectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       {
         label: `${endpoint.assignedAgentName} · ${providerNames[endpoint.provider]}`,
         href: `/apps/chat/${endpoint.id}/settings`,

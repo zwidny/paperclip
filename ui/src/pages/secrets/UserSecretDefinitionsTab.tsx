@@ -183,7 +183,7 @@ export function UserSecretDefinitionsTab({ companyId }: { companyId: string }) {
             />
           </div>
         ) : definitions.length === 0 && !definitionsQuery.isPending && definitionsView.kind !== "reconnecting" ? (
-          <EmptyState
+          <EmptyState placement="upper"
             icon={UserRound}
             message={t("userSecretDefinitions.emptyMessage", { defaultValue: "No user secret definitions yet. Create one to require each member to supply their own credential." })}
             action={t("userSecretDefinitions.newUserSecret", { defaultValue: "New user secret" })}

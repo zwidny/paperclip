@@ -44,7 +44,7 @@ export function DesignSidebar({ onNewTask, recentTasks = [] }: { onNewTask: () =
           <SidebarSection label={t("nav.sections.org", { defaultValue: "Org" })}>
             <SidebarNavItem className="design-sidebar-item" to={`${root}/agents`} label={t("nav.agents", { defaultValue: "Agents" })} icon={Users} />
             <SidebarNavItem className="design-sidebar-item" to={`${root}/skills`} label={t("nav.skills", { defaultValue: "Skills" })} icon={Boxes} />
-            <SidebarNavItem className="design-sidebar-item" to={`${root}/apps`} label={t("nav.connectors", { defaultValue: "Connectors" })} icon={Unplug} />
+            <SidebarNavItem className="design-sidebar-item" to={`${root}/apps`} label={t("nav.plugins", { defaultValue: "Plugins" })} icon={Unplug} />
             <SidebarNavItem className="design-sidebar-item" to={`${root}/activity`} label={t("nav.audit", { defaultValue: "Audit" })} icon={History} />
           </SidebarSection>
           {companyRecentTasks.length > 0 ? <div className="design-sidebar-recents">

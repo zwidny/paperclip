@@ -183,7 +183,9 @@
       "customGatewayDescription": "保存连接，然后选择模型并用你的 Agent 测试。",
       "defaultAccount": "这将成为你的默认 {{source}} 账户。",
       "waitingForCodeEllipsis": "等待验证码…",
-      "noBrowserSignInGoBack": "此环境不支持浏览器登录。请返回并使用 API 密钥，或选择其他模型。"
+      "noBrowserSignInGoBack": "此环境不支持浏览器登录。请返回并使用 API 密钥，或选择其他模型。",
+      "connect": "连接",
+      "signInTo": "登录 {{source}}"
     },
     "footer": {
       "back": "返回",
@@ -304,7 +306,8 @@
     "badgeDecisions": "项决策",
     "globalSearch": "全局搜索",
     "mainNavigation": "主导航",
-    "newTaskAction": "新建任务"
+    "newTaskAction": "新建任务",
+    "plugins": "插件"
   },
   "common": {
     "skipToMainContent": "跳到主要内容",
@@ -879,7 +882,10 @@
     "runsBreakdownDetail": "{{api}} 次 API · {{subscription}} 次订阅",
     "spend": "支出",
     "toLabel": "至",
-    "tokens": "Token"
+    "tokens": "Token",
+    "debitEvents": "区间内共 {{count}} 个事件",
+    "agentsPaused": "{{count}} 个 Agent 已暂停",
+    "projectsPaused": "{{count}} 个项目已暂停"
   },
   "newAgent": {
     "step": {
@@ -2128,7 +2134,8 @@
         "body": "选择此配置应允许哪些工具。",
         "review": "审核",
         "added_one": "自上次审核以来，{{app}} 添加了 {{count}} 个新工具",
-        "added_other": "自上次审核以来，{{app}} 添加了 {{count}} 个新工具"
+        "added_other": "自上次审核以来，{{app}} 添加了 {{count}} 个新工具",
+        "added": "自上次审核以来，{{app}} 添加了 {{count}} 个新工具"
       },
       "review": {
         "title": "审核新工具",
@@ -2212,7 +2219,8 @@
         "one": "某个应用",
         "two": "{{first}} 和 {{second}}",
         "many_one": "{{first}} 以及另外 {{count}} 个应用",
-        "many_other": "{{first}} 以及另外 {{count}} 个应用"
+        "many_other": "{{first}} 以及另外 {{count}} 个应用",
+        "many": "{{first}} 以及另外 {{count}} 个应用"
       },
       "assignment": {
         "companyDefault": "组织默认",
@@ -2346,7 +2354,8 @@
     "copyAuditHash": "复制审计哈希",
     "copyAuditHashHint": "复制用于标识这些确切参数的哈希",
     "copyFailed": "复制失败",
-    "filtersAria": "工具审计筛选器"
+    "filtersAria": "工具审计筛选器",
+    "type": "类型"
   },
   "experimental": {
     "title": "实验性功能",
@@ -2589,6 +2598,17 @@
         "description": "让 Agent 通过 AWS 托管的 MCP 服务器在 AWS 中工作，每次连接都会生成短期凭证。",
         "footnote": "默认关闭。关闭期间无法设置或运行 AWS 连接器。",
         "ariaLabel": "切换 AWS 连接器实验性设置"
+      },
+      "cloudTrialInference": {
+        "title": "云端入门推理",
+        "description": "让新的云端工作区立即启动首个 Agent（通过服务器代理使用 OpenCode / GPT-6 Luna），无需先要求用户连接模型提供商。",
+        "ariaLabel": "切换云端入门推理实验性设置"
+      },
+      "antigravitySwarm": {
+        "title": "Google Antigravity 群组",
+        "description": "在 Google Antigravity Agent 的任务中发表以 /swarm 开头的评论，即可运行其原生群组：一名协调者、多名助手和一名检查者在任务文件夹中协同工作。",
+        "ariaLabel": "切换 Google Antigravity 群组实验性设置",
+        "footnote": "仅限已使用 Google 登录的本地计算机。助手操作会自动批准。{{brand}} 不会对助手做沙箱隔离：它们的 shell 命令可以写入任务文件夹之外，例如临时目录。"
       }
     }
   },
@@ -3620,7 +3640,8 @@
     "validationKeyCharset": "键名只能使用小写字母、数字、点、下划线和连字符。",
     "validationKeyLength": "键名请控制在 120 个字符以内。",
     "validationNameLength": "名称请控制在 160 个字符以内。",
-    "vaultNameFallback": "你的 Vault"
+    "vaultNameFallback": "你的 Vault",
+    "discardConfirm": "放弃 {{count}} 个待导入项？"
   },
   "skillSources": {
     "breadcrumbSkills": "Skills",
@@ -3679,7 +3700,8 @@
       "deleteTitle": "删除 Skill",
       "deleteDescription": "从库中移除它们。请先解除 Agent 正在使用的 Skill。",
       "reloadSource": "重新加载来源",
-      "removing": "正在移除…"
+      "removing": "正在移除…",
+      "descriptionWithCount": "从来源中移除此仓库。它的 {{count}} 个已导入 Skill 应如何处理？"
     },
     "dialog": {
       "uncheckedStayInstalled": "未勾选的 Skill 仍保持安装。",
@@ -3710,10 +3732,14 @@
       "importSkills_one": "导入 {{count}} 个 Skill",
       "importSkills_other": "导入 {{count}} 个 Skill",
       "scanning": "正在扫描…",
-      "findSkills": "查找 Skill"
+      "findSkills": "查找 Skill",
+      "repositoryCount": "{{count}} 个仓库",
+      "viewFiles": "查看 {{count}} 个文件",
+      "importSkills": "导入 {{count}} 个 Skill"
     },
     "changeBranch": "更改分支",
-    "changingBranch": "正在更改分支…"
+    "changingBranch": "正在更改分支…",
+    "newSkillsAvailable": "{{count}} 个新 Skill 可用"
   },
   "skillStudio": {
     "breadcrumbSkills": "Skills",
@@ -4621,7 +4647,9 @@
     "speko": {
       "testTitle": "测试你的 Speko 语音连接",
       "testBody": "让 Agent 做一些工作，补充一句语音追问，然后听它返回结果。你结束通话后，已接受的工作仍保留在 {{brand}} 中。",
-      "verify": "验证测试对话"
+      "verify": "验证测试对话",
+      "finishing": "正在完成…",
+      "skipTestFinish": "跳过测试并完成"
     },
     "success": {
       "title": "成功",
@@ -5618,7 +5646,8 @@
       "banner_one": "此团队引用了 {{count}} 个外部来源",
       "banner_other": "此团队引用了 {{count}} 个外部来源",
       "unsupportedInBrowser": "浏览器安装不支持",
-      "unpinned": "未锁定"
+      "unpinned": "未锁定",
+      "banner": "此团队引用了 {{count}} 个外部来源"
     },
     "hierarchy": {
       "rootAgent": "根 Agent",
@@ -5633,14 +5662,16 @@
       "title": "密钥与环境变量输入",
       "titleWithCount_one": "密钥与环境变量输入 · {{count}}",
       "titleWithCount_other": "密钥与环境变量输入 · {{count}}",
-      "required": "必需"
+      "required": "必需",
+      "titleWithCount": "密钥与环境变量输入 · {{count}}"
     },
     "externalSources": {
       "toggle_one": "外部来源 · {{count}}",
       "toggle_other": "外部来源 · {{count}}",
       "pinned": "已锁定",
       "unpinned": "未锁定",
-      "unsupported": "浏览器安装不支持"
+      "unsupported": "浏览器安装不支持",
+      "toggle": "外部来源 · {{count}}"
     },
     "detail": {
       "installTeam": "安装团队",
@@ -5687,7 +5718,9 @@
         "previewFailed": "无法加载安装预览。",
         "installFailed": "安装失败。",
         "enableLegacyAdapter": "安装此团队前请先启用旧版适配器。"
-      }
+      },
+      "installBlocked": "安装被阻止：{{count}} 个错误",
+      "requiredSecretsMissing": "缺少必需的密钥：{{count}}"
     },
     "targetManager": {
       "help": "此团队的根 Agent 需要组织内的一个管理者。请选择将成为它们父级的 Agent。团队内部层级会保持不变。",
@@ -5716,7 +5749,8 @@
         "label": "允许本地路径来源",
         "description": "local_path / agent_package 来源所必需。仅限开发用途。"
       },
-      "blockedNote": "此团队包含本地路径来源。请启用“允许本地路径来源”以继续，或通过 CLI 安装。"
+      "blockedNote": "此团队包含本地路径来源。请启用“允许本地路径来源”以继续，或通过 CLI 安装。",
+      "banner": "此团队引用了 {{count}} 个外部来源。请逐一检查并决定允许哪些来源后再继续。"
     },
     "skillPlan": {
       "banner": "在导入 Agent 之前，目录会先解析它们所依赖的 Skill。以下是解析计划。",
@@ -5743,7 +5777,11 @@
         "starterTasks_one": "起始任务 · {{count}}",
         "starterTasks_other": "起始任务 · {{count}}",
         "adapterSelection_one": "适配器选择 · {{count}}",
-        "adapterSelection_other": "适配器选择 · {{count}}"
+        "adapterSelection_other": "适配器选择 · {{count}}",
+        "agents": "Agent · {{count}}",
+        "projects": "项目 · {{count}}",
+        "starterTasks": "起始任务 · {{count}}",
+        "adapterSelection": "适配器选择 · {{count}}"
       },
       "noEnabledAdapter": "没有已启用的旧版适配器",
       "adapterNote": "每个导入的 Agent 默认使用其包内的适配器；可在此处覆盖。安装后可在 Agent 上编辑更详细的按适配器模型配置。",
@@ -5783,7 +5821,10 @@
       "projects_one": "{{count}} 个项目",
       "projects_other": "{{count}} 个项目",
       "routines_one": "{{count}} 个 Routine",
-      "routines_other": "{{count}} 个 Routine"
+      "routines_other": "{{count}} 个 Routine",
+      "agents": "{{count}} 个 Agent",
+      "projects": "{{count}} 个项目",
+      "routines": "{{count}} 个 Routine"
     },
     "breadcrumbs": {
       "orgChart": "组织架构",
@@ -5823,7 +5864,10 @@
         "optional_one": "可选 · {{count}}",
         "optional_other": "可选 · {{count}}",
         "installed_one": "已安装 · {{count}}",
-        "installed_other": "已安装 · {{count}}"
+        "installed_other": "已安装 · {{count}}",
+        "bundled": "内置 · {{count}}",
+        "optional": "可选 · {{count}}",
+        "installed": "已安装 · {{count}}"
       },
       "toast": {
         "title": "团队已安装",
@@ -6681,7 +6725,9 @@
       "revoke": "撤销连接"
     },
     "pendingChallenge": "正在等待 Dot 读取并确认无害的邮箱挑战。",
-    "connectionFailed": "连接失败"
+    "connectionFailed": "连接失败",
+    "subscriptionExpired": "已过期",
+    "subscriptionExpiredHint": "事件订阅最长持续 24 小时。请让 Dot 重新订阅 paperclip.dot.mailbox_updated。无需再次配对。"
   },
   "subscriptionCost": {
     "title": "订阅",
@@ -7304,7 +7350,8 @@
       "thresholdAria": "用量阈值",
       "unavailable": "此连接池已不可用。",
       "usedBy": "使用者",
-      "viewerOnly": "连接管理员可以查看和编辑连接池。"
+      "viewerOnly": "连接管理员可以查看和编辑连接池。",
+      "backToPlugins": "插件"
     },
     "provider": {
       "description": {
@@ -7665,7 +7712,9 @@
     "askFirstWhenEnabled": "启用时先询问",
     "signInCancelled": "登录已取消。准备好后请重试。",
     "signInFailed": "登录失败。请重试以完成连接。",
-    "signInWindowClosed": "登录窗口已关闭。请重试以完成连接。"
+    "signInWindowClosed": "登录窗口已关闭。请重试以完成连接。",
+    "needsKeys": "需要 {{count}} 个密钥",
+    "foundApps": "在这份配置中找到了 {{count}} 个应用"
   },
   "mcpHelp": {
     "getHelpAria": "获取创建 MCP 配置的帮助",
@@ -7924,7 +7973,8 @@
       "count_one": "{{count}} 个工具",
       "count_other": "{{count}} 个工具",
       "none": "不允许任何工具",
-      "unavailable": "配置不可用"
+      "unavailable": "配置不可用",
+      "count": "{{count}} 个工具"
     },
     "toast": {
       "onTitle": "网关已开启",
@@ -7933,7 +7983,10 @@
       "offBody": "{{name}} 已关闭 —— 所有客户端都将停止工作。",
       "errorTitle": "无法更新网关"
     },
-    "controls": "网关控件"
+    "controls": "网关控件",
+    "appCount": "{{count}} 个应用",
+    "activeCount": "{{count}} 个有效",
+    "expiringCount": "{{count}} 个即将过期"
   },
   "assistantConnection": {
     "title": "Assistant Connection (MCP)",
@@ -8064,7 +8117,9 @@
       "deleteFailedTitle": "无法删除连接",
       "pleaseTryAgain": "请重试。"
     },
-    "setupProgress": "设置进度"
+    "setupProgress": "设置进度",
+    "reviewWaiting": "{{count}} 个操作等待你的确认",
+    "attentionBanner": "{{count}} 个连接需要处理"
   },
   "appIdentities": {
     "loadError": "无法加载此连接的身份。请刷新页面重试。",
@@ -8128,7 +8183,8 @@
       "refreshHint": "刷新访问权限以加载当前仓库列表。",
       "missingPrefix": "缺少组织或仓库？",
       "configureAccess": "在 GitHub 上配置访问权限",
-      "missingSuffix": "，然后刷新此列表。"
+      "missingSuffix": "，然后刷新此列表。",
+      "selectedCount": "已选择 {{count}} 个仓库"
     },
     "revokeOwnTitle": "撤销你的 {{provider}} 身份？",
     "revokeThisTitle": "撤销此 {{provider}} 身份？",
@@ -8137,7 +8193,8 @@
     "revokeOtherBody": "Agent 将停止以此人的身份行事。他们可以自行重新连接；其他人无法代其操作。",
     "revokeSharedPerUserBody": "已安装的 Agent 将立即失去此共享身份。",
     "revokeSharedBody": "符合条件的成员和已安装的 Agent 将立即失去此共享身份。",
-    "revokeIdentity": "撤销身份"
+    "revokeIdentity": "撤销身份",
+    "peopleSelected": "已选择 {{count}} 人"
   },
   "appAdvanced": {
     "credentialUnavailable": "你无权替换此身份的凭据。",
@@ -8275,7 +8332,10 @@
       "errorCount_other": "{{count}} 个错误",
       "failedPrefix": "预览失败：",
       "requestIncomplete": "请求未完成。",
-      "retryAdvice": "请重试，或重新导出包并移除大型附件以减小体积。"
+      "retryAdvice": "请重试，或重新导出包并移除大型附件以减小体积。",
+      "filesSelected": "已选择 {{selected}} / {{count}} 个文件",
+      "conflictCount": "{{count}} 个冲突",
+      "errorCount": "{{count}} 个错误"
     },
     "conflicts": {
       "heading": "重命名",
@@ -8284,7 +8344,8 @@
       "skip": "跳过",
       "skipped": "已跳过",
       "confirmed": "已确认",
-      "confirmRename": "确认重命名"
+      "confirmRename": "确认重命名",
+      "itemCount": "{{count}} 项"
     },
     "adapters": {
       "heading": "适配器",
@@ -8299,7 +8360,8 @@
       "runnerUnavailable": "{{brand}} Runner 在此不可用。请明确选择一个运行器或其他 harness。",
       "providerRequiresExperimental": "{{brand}} Runner 提供商 {{provider}} 需要启用其实验性功能。在你选择其他 harness 之前，此导入会保留其已保存的 harness。",
       "chooseAvailableHarness": "选择可用的 harness",
-      "runnerProviderNeedsFlag": "{{brand}} Runner 提供程序 {{provider}} 需要开启对应的实验性功能。在您选择另一个之前，本次导入会保留它已保存的 harness。"
+      "runnerProviderNeedsFlag": "{{brand}} Runner 提供程序 {{provider}} 需要开启对应的实验性功能。在您选择另一个之前，本次导入会保留它已保存的 harness。",
+      "agentCount": "{{count}} 个 Agent"
     },
     "errors": {
       "selectZip": "请选择 .zip 组织包。",
@@ -8325,7 +8387,8 @@
       "leftPausedNote": "此处任何保持暂停的内容仍会显示在公司的 Agent 和例程页面，并提供相同的恢复操作 — 离开此页面不会丢失任何内容。",
       "someFailedTitle": "部分项目未激活",
       "someFailedBody_one": "{{count}} 项激活失败；其余项已激活。",
-      "someFailedBody_other": "{{count}} 项激活失败；其余项已激活。"
+      "someFailedBody_other": "{{count}} 项激活失败；其余项已激活。",
+      "someFailedBody": "{{count}} 项激活失败；其余项已激活。"
     },
     "expired": {
       "title": "导入完成",
@@ -8348,7 +8411,11 @@
       "routineCount_other": "{{count}} 个例程",
       "skillResults": "技能导入结果",
       "renamedAs": "为 {{slug}}",
-      "goToDashboard": "前往仪表盘"
+      "goToDashboard": "前往仪表盘",
+      "agentCount": "{{count}} 个 Agent",
+      "skillCount": "{{count}} 个技能",
+      "projectCount": "{{count}} 个项目",
+      "routineCount": "{{count}} 个例程"
     },
     "resume": {
       "title": "继续监视导入",
@@ -8383,7 +8450,8 @@
       "previewing": "正在预览...",
       "preview": "预览导入",
       "choosePackageHint": "请在上方选择一个包以启用预览。",
-      "importInProgress": "导入进行中 — 包和设置在完成后解锁。"
+      "importInProgress": "导入进行中 — 包和设置在完成后解锁。",
+      "fileCount": "{{count}} 个文件"
     },
     "transfer": {
       "uploadingPart": "正在上传第 {{current}} / {{total}} 部分 — 已上传 {{uploaded}} / {{totalBytes}}。",
@@ -8407,7 +8475,8 @@
       "importFailedBody": "应用导入失败。",
       "packageReadFailedTitle": "读取包失败",
       "packageReadFailedBody": "读取文件夹失败。"
-    }
+    },
+    "importFiles": "导入 {{count}} 个文件"
   },
   "companyExport": {
     "organizationFallback": "组织",
@@ -8424,7 +8493,8 @@
       "downloadedTitle": "导出已下载",
       "downloadedBody_one": "已将 {{count}} 个文件导出为 {{name}}.zip",
       "downloadedBody_other": "已将 {{count}} 个文件导出为 {{name}}.zip",
-      "buildFailedBody": "构建导出包失败。"
+      "buildFailedBody": "构建导出包失败。",
+      "downloadedBody": "已将 {{count}} 个文件导出为 {{name}}.zip"
     },
     "selectOrganization": "选择要导出的组织。",
     "cancelled": {
@@ -8464,7 +8534,10 @@
     "cancelledUpdate": {
       "title": "预览更新已取消",
       "description": "之前的预览仍可用。准备好后请重试。"
-    }
+    },
+    "exportingFiles": "正在导出 {{count}} 个文件中的 {{selected}} 个",
+    "warningCount": "{{count}} 个警告",
+    "exportFiles": "导出 {{selected}} 个文件"
   },
   "statusCards": {
     "experimental": "实验性",
@@ -8613,7 +8686,11 @@
     "archivedMeta": "归档于 {{archivedDate}} · 上次摘要 {{lastSummaryDate}}",
     "lifetimeCost": " · 累计 {{tokens}} / {{cost}}",
     "view": "查看",
-    "restore": "恢复"
+    "restore": "恢复",
+    "integratedChanges": "{{count}} 项变更",
+    "todayUpdates": "今天：{{count}} 次更新 · {{tokens}} · {{cost}}",
+    "changesCount": " · {{count}} 项变更",
+    "showArchived": "显示已归档（{{count}}）"
   },
   "timeline": {
     "rangeErrorMissing": "请选择开始和结束日期。",
@@ -8654,7 +8731,8 @@
     "kickedOffBy": "发起者：{{name}}",
     "retrySuffix": " · 重试",
     "dragLeftHandle": "拖动左边缘以调整可见范围",
-    "dragRightHandle": "拖动右边缘以调整可见范围"
+    "dragRightHandle": "拖动右边缘以调整可见范围",
+    "runsCount": "{{count}} 次运行"
   },
   "routinesPage": {
     "createdTitle": "例行任务已创建",
@@ -8756,7 +8834,9 @@
     "groupAgent": "Agent",
     "groupNone": "无",
     "newFolder": "新建文件夹",
-    "select": "选择"
+    "select": "选择",
+    "routinesMovedBody": "已将 {{count}} 个例行任务归入文件夹。",
+    "routineCount": "{{count}} 个例行任务"
   },
   "routineDetail": {
     "sectionOverview": "概览",
@@ -8944,7 +9024,8 @@
       "removing": "正在移除…",
       "removeConnection": "移除连接",
       "poolKeptDialog": "连接池中的连接将被保留。",
-      "removedAndDeleting": "连接已移除，正在删除其已保存的数据。"
+      "removedAndDeleting": "连接已移除，正在删除其已保存的数据。",
+      "remainingDescription": "此连接保存的凭据将被删除，Agent 将立即失去通过它的访问权限。它们仍可通过另外 {{count}} 个有效连接使用 {{provider}}。"
     },
     "chat": {
       "speko": "使用实验性的浏览器语音与 Agent 对话。",
@@ -8970,7 +9051,18 @@
       "pasteConfigTitle": "粘贴配置",
       "pasteConfigDescription": "粘贴现有设置片段并连接它。"
     },
-    "defaultUnavailable": "默认项不可用"
+    "defaultUnavailable": "默认项不可用",
+    "pluginFallback": "插件",
+    "statusNeedsAttention": "需要处理",
+    "statusConnected": "已连接",
+    "accounts": "账户",
+    "pluginGone": "此插件已不在目录中。",
+    "backToPlugins": "返回插件",
+    "mostUsed": "最常使用",
+    "newAndNoteworthy": "新品与推荐",
+    "connectorKind": "连接器 · {{category}}",
+    "connectionsCount": "{{count}} 个连接",
+    "attentionCount": "{{count}} 个需要处理"
   },
   "appsConnect": {
     "checkingComposio": "正在检查已保存的 Composio 账户…",
@@ -8991,7 +9083,10 @@
     "title": "审查",
     "description": "你的 Agent 希望执行、但需要你先确认的操作。你可以批准、始终允许或拒绝。",
     "selectOrganization": "请选择组织以审查审批。",
-    "waitingForOk": "等待你的确认"
+    "waitingForOk": "等待你的确认",
+    "nothingWaiting": "没有等待你处理的事项。",
+    "waiting_one": "有 {{count}} 个来自你插件的请求等待你处理。",
+    "waiting_other": "有 {{count}} 个来自你插件的请求等待你处理。"
   },
   "appRailway": {
     "title": "Railway 操作",
@@ -9931,7 +10026,8 @@
     "reviewWhileSaving": "当前运行完成保存期间，请在 GitHub 上审查。",
     "reviewThenVerify": "请在 GitHub 上审查，然后检查状态让代理验证结果。",
     "keepSendingWhileWaiting": "代理等待期间你可以继续发送指令。",
-    "replyWakesAgent": "回复会立即唤醒代理，不必等到计划检查。"
+    "replyWakesAgent": "回复会立即唤醒代理，不必等到计划检查。",
+    "replyRechecksUsage": "现在发送回复会重新检查用量。用量恢复后代理会立即开始。"
   },
   "scheduledRetry": {
     "badgeContinuation": "已排期续跑",
@@ -10363,7 +10459,9 @@
       "hintInvalidFormat": "请检查上方字段的格式 — 某个值的类型或结构可能不正确。",
       "hintInvalidAdvanced": "请打开“更多选项”，确认高级字段都已正确填写。",
       "hintRateLimit": "应用当前正在限流 — 请稍等片刻后再次运行。",
-      "hintGeneric": "请检查上方输入后重试。"
+      "hintGeneric": "请检查上方输入后重试。",
+      "workedRows": "成功。返回 {{count}} 行。",
+      "moreFieldsInRaw": "原始响应中还有 {{count}} 个字段"
     },
     "browserUse": {
       "maxCost": "每次浏览器运行的最高费用（USD）",
@@ -10482,11 +10580,16 @@
       "riskLevelTitle": "{{brand}} 将此操作归类为 {{riskLevel}}",
       "actionPermissionAria": "{{title}} 权限",
       "optionAria": "{{title}}：{{label}}",
-      "test": "测试"
+      "test": "测试",
+      "selectedCount": "已选择 {{count}} 个 Agent"
     },
     "openGithubInstallationSettings": "在 GitHub 上打开安装设置",
     "recentActivity": "最近动态",
-    "openInstallationSettings": "在 GitHub 上打开安装设置"
+    "openInstallationSettings": "在 GitHub 上打开安装设置",
+    "audienceMembers": "{{count}} 名成员可以使用此身份。",
+    "toastFoundActions": "找到 {{count}} 个操作",
+    "toastQuarantined": "{{count}} 个新操作需要你的确认。",
+    "backToLabel": "返回{{label}}"
   },
   "appNotConnected": {
     "appFallback": "App",
@@ -10511,7 +10614,8 @@
     "connect": "连接",
     "permissionsPaused": "权限已暂停",
     "permissionsPausedBody": "重新连接此应用以编辑谁可以使用它，以及哪些操作需要先经过人工确认。",
-    "permissionsRetainedNote": "之前的设置已保留以便重新连接，但在应用上线之前，访问控制将保持只读。"
+    "permissionsRetainedNote": "之前的设置已保留以便重新连接，但在应用上线之前，访问控制将保持只读。",
+    "connectedCount": "已连接 {{count}} 个"
   },
   "composer": {
     "chooseAgent": "选择一个 Agent",
@@ -11380,7 +11484,10 @@
     "markerAiConnectionNeeded": "需要 AI 连接",
     "markerStopped": "已停止",
     "markerCouldntStart": "无法启动",
-    "markerRunFailed": "运行失败"
+    "markerRunFailed": "运行失败",
+    "runStatusSwarmDidNotStart": "群组未启动",
+    "runStatusSwarmDidNotFinish": "群组未完成",
+    "swarmDidNotStartDetail": "群组未启动，且没有任何改动。再次发送 /swarm 以重试。"
   },
   "toolVerbs": {
     "unnamedTool": "未命名工具",
@@ -12094,7 +12201,8 @@
     "nextPage": "下一页",
     "range_one": "第 {{from}}–{{to}} 条，共 {{total}} 条消息",
     "range_other": "第 {{from}}–{{to}} 条，共 {{total}} 条消息",
-    "filtersAria": "评论筛选"
+    "filtersAria": "评论筛选",
+    "range": "第 {{from}}–{{to}} 条，共 {{total}} 条消息"
   },
   "observability": {
     "conflict": "另一位管理员更改了这些设置。请重新加载已保存的设置以继续。",
@@ -12430,7 +12538,8 @@
     "columnRisk": "风险",
     "columnSource": "来源",
     "accessProfiles": "访问配置",
-    "orgDefault": "组织默认"
+    "orgDefault": "组织默认",
+    "toolCount": "{{count}} 个工具"
   },
   "legacyInbox": {
     "agentErrorsOne": "个 Agent 有错误",
@@ -12472,7 +12581,8 @@
     "agentNeedsHelp": "代理需要你的帮助",
     "taskArchived": "任务已归档",
     "unableToRetryRun": "无法重试运行",
-    "reviewProviderBilling": "检查供应商计费与用量"
+    "reviewProviderBilling": "检查供应商计费与用量",
+    "agentsWithErrors": "Agent 有错误"
   },
   "legacyIssues": {
     "boardLimit": "部分看板列最多显示 {{count}} 个任务。请细化筛选条件或搜索以显示其余内容。",
@@ -12608,7 +12718,8 @@
     "relatedCases": "相关案件",
     "relatedTasks": "相关任务",
     "updated": "更新时间",
-    "viewInAudit": "在审计中查看"
+    "viewInAudit": "在审计中查看",
+    "childrenCount": "子案件 {{count}}"
   },
   "agentRoster": {
     "agent": "Agent",
@@ -12767,7 +12878,14 @@
     "truncated": "仅显示前 250 个条目。",
     "unexpectedError": "意外错误",
     "workspaceCount_one": "{{count}} 个工作区",
-    "workspaceCount_other": "{{count}} 个工作区"
+    "workspaceCount_other": "{{count}} 个工作区",
+    "importedToastBody": "已从 {{project}} 导入 {{count}} 个 Skill 作为引用。",
+    "importCount": "导入 {{count}} 个 Skill",
+    "workspaceCount": "{{count}} 个工作区",
+    "scannableCount": "{{count}} 个可扫描",
+    "resultImported": "已导入 {{count}} 个",
+    "resultUpdated": "已更新 {{count}} 个",
+    "resultSkipped": "已跳过 {{count}} 个"
   },
   "newTask": {
     "attachments": "附件",
@@ -12853,7 +12971,8 @@
     "variableValue": "变量值",
     "version": "版本",
     "undo": "撤销",
-    "latest": "最新"
+    "latest": "最新",
+    "removeVariableSecret": "移除变量"
   },
   "spekoIncomingCalls": {
     "approvalSent": "已为此通话发送批准。先前的指令已被丢弃。请在 Activity 中查看该通话。",
@@ -13080,7 +13199,8 @@
     "chatContacts": "对话联系人",
     "searchChats": "搜索对话",
     "createNewAgent": "创建新 Agent",
-    "browseChats": "浏览聊天"
+    "browseChats": "浏览聊天",
+    "chooseAnAgent": "选择一个 Agent"
   },
   "approvalPayload": {
     "adapter": "适配器",
@@ -13942,7 +14062,8 @@
     "truncated": "仅显示前 64 KB。完整文件已导入。",
     "backToSelection": "返回选择",
     "openOnGithub": "在 GitHub 上打开",
-    "validationFailedHint": "校验未通过的包无法预览。"
+    "validationFailedHint": "校验未通过的包无法预览。",
+    "contentAudit": "内容审计 · {{count}} 条提示"
   },
   "wizardToolsStep": {
     "loadingTools": "正在加载工具…",
@@ -14559,7 +14680,10 @@
     "selectors": "选择器",
     "noSelectors": "没有选择器。",
     "deleteEntryAria": "删除 {{type}} 条目",
-    "defaultBadge": "默认 {{action}}"
+    "defaultBadge": "默认 {{action}}",
+    "boundToAgents": "已绑定到 {{count}} 个 Agent",
+    "bindingCount": "{{count}} 个绑定",
+    "toolCount": "{{count}} 个工具"
   },
   "instanceAccess": {
     "breadcrumbInstanceSettings": "实例设置",
@@ -14584,7 +14708,8 @@
     "organizationAccessBody": "切换此用户的组织成员资格。新访问权限默认为活动操作员成员资格。",
     "saveOrgAccess": "保存组织访问权限",
     "currentMemberships": "当前成员资格",
-    "unset": "未设置"
+    "unset": "未设置",
+    "membershipCount": "{{count}} 个活动组织成员资格"
   },
   "documentDiff": {
     "revisionLabel": "修订 {{number}} — {{time}} • {{actor}}",
@@ -14716,7 +14841,26 @@
     "signInIncomplete": "登录未完成",
     "retryHint": "重新登录以获取新的验证码。你的设置已保存。",
     "retrySignIn": "重试登录",
-    "finishingSignIn": "正在完成登录…"
+    "finishingSignIn": "正在完成登录…",
+    "signInStepTwoSubmitted": "2. 返回此窗口并输入授权码。",
+    "signInStepTwoDisplayed": "2. 在登录窗口中输入下方代码。",
+    "signIn": "登录",
+    "thenPasteRedirectUrl": "，然后粘贴下方的重定向 URL",
+    "antigravityOptionalRedirectPrefix": "在 Antigravity 浏览器窗口中完成登录，然后返回此处。如果你的浏览器在另一台机器上，且",
+    "antigravityOptionalRedirectSuffix": "重定向页面无法加载，请从地址栏复制完整 URL 并粘贴到下方。",
+    "antigravityRedirectPrefix": "登录 Antigravity 后，浏览器将重定向到一个",
+    "antigravityRedirectSuffix": "无法加载的页面。请从浏览器地址栏复制完整 URL 并粘贴到下方。",
+    "antigravityRedirectUrl": "Antigravity 重定向 URL",
+    "antigravityRedirectPlaceholder": "在此粘贴 http://127.0.0.1:... URL",
+    "submitRedirectUrl": "提交重定向 URL",
+    "finishAntigravitySignIn": "在 Antigravity 浏览器窗口中完成登录，然后返回此处。",
+    "signInStepOneWithCode": "1. 登录你的 {{provider}} 账户并复制授权码。",
+    "signInStepOne": "1. 登录你的 {{provider}} 账户。",
+    "preparingSignInCta": "正在准备登录…",
+    "startSignIn": "开始登录",
+    "connecting": "正在连接",
+    "signInToSource": "登录 {{source}}",
+    "connect": "连接"
   },
   "projectAccess": {
     "thisAgent": "此 Agent",
@@ -14971,7 +15115,8 @@
     "creator": "创建者",
     "noCreatorsMatch": "没有匹配的创建者。",
     "assignee": "负责人",
-    "label": "标签"
+    "label": "标签",
+    "updated": "更新时间"
   },
   "taskListColumns": {
     "taskId": "任务 ID",
@@ -16675,7 +16820,9 @@
     "createFailed": "创建密钥失败",
     "createHeading": "创建密钥",
     "nameLabel": "名称",
-    "valueLabel": "值"
+    "valueLabel": "值",
+    "bindExistingFailed": "绑定现有密钥失败",
+    "rotateExistingFailed": "保存新密钥版本失败"
   },
   "dashboardLive": {
     "activeRecent": "活跃 / 最近",
@@ -16906,7 +17053,9 @@
     "developerDescriptionProduction": "面向开发者的高级设置。大多数团队不会打开此项。",
     "connections": "连接",
     "connectors": "连接器",
-    "waitingForOkCount": "{{count}} 项等待你确认"
+    "waitingForOkCount": "{{count}} 项等待你确认",
+    "plugins": "插件",
+    "allPlugins": "全部插件"
   },
   "caseActivityFeed": {
     "activityFilter": "活动筛选",
@@ -17741,7 +17890,19 @@
     "actionFallback": "此操作",
     "saveFailed": "无法保存",
     "pleaseTryAgain": "请重试。",
-    "review": "审阅"
+    "review": "审阅",
+    "requestsAria": "待审查请求",
+    "loadingRequest": "正在加载请求…",
+    "approveToolAccess": "批准工具访问权限",
+    "alwaysAllowDetail": "此智能体可以在该连接上运行此操作，而不再询问。",
+    "askFirstGeneric": "此操作设为「先询问」，因此会等待你的确认。「仅允许一次」会立即运行它。",
+    "openTask": "打开任务",
+    "actionInApp": "{{app}} 中的 {{action}}",
+    "fromAgent": "来自 {{name}}",
+    "moreForAction": "{{action}} 的更多操作",
+    "askFirstInApp": "{{action}} 在 {{app}} 中设为「先询问」，因此会等待你的确认。「仅允许一次」会立即运行它。",
+    "requestedBy": "由 {{name}} 请求。",
+    "openTaskChat": "打开任务 · 与 {{name}} 对话"
   },
   "auditHub": {
     "selectOrg": "请选择一个组织以查看审计。"
@@ -18484,7 +18645,8 @@
   "appConnectionSidebar": {
     "allConnectors": "所有连接器",
     "allApps": "所有应用",
-    "needingReview": "需要审查"
+    "needingReview": "需要审查",
+    "navAriaLabel": "{{name}} 导航"
   },
   "appErrorBoundary": {
     "reloading": "正在重新加载 {{brand}}…",
@@ -18620,7 +18782,16 @@
     "openFilePath": "按路径打开文件…"
   },
   "layout": {
-    "closeSidebar": "关闭侧边栏"
+    "closeSidebar": "关闭侧边栏",
+    "mobileDrawer": {
+      "chats": "对话",
+      "agent": "Agent",
+      "settings": "设置",
+      "apps": "应用",
+      "skills": "技能",
+      "section": "分区",
+      "workspace": "工作区"
+    }
   },
   "memberMultiSelect": {
     "empty": "暂无成员。",
@@ -20436,7 +20607,24 @@
       "byProjects": "按项目",
       "headingAssignedTo": "分派给",
       "byAssigned": "按分派人",
-      "headingGroupBy": "分组方式"
+      "headingGroupBy": "分组方式",
+      "historyControls": "决策历史控件",
+      "historyScopeHeading": "谁的决策",
+      "outcomeHeading": "结果",
+      "sortByHeading": "排序方式",
+      "agentsHeading": "Agent",
+      "projectsHeading": "项目",
+      "groupByHeading": "分组方式",
+      "showingDetails": "正在显示详情",
+      "viewDetails": "查看详情",
+      "inboxViews": "收件箱视图",
+      "nothingWaiting": "没有等待你处理的事项。",
+      "review": "审查",
+      "openReviewArtifacts": "待审查产出物",
+      "noLongerWaiting": "这已不再等待你处理。",
+      "closeArtifact": "关闭{{artifact}}",
+      "openArtifact": "打开{{artifact}}",
+      "closeReviewTab": "关闭{{label}}"
     },
     "taskCommitment": {
       "noTasksCreated": "未创建任何任务。"
@@ -20675,7 +20863,8 @@
     "configurationFallback": "configuration",
     "noConfigurationChanges": "No configuration changes",
     "agentYamlAria": "Agent YAML configuration",
-    "noUnsavedChanges": "没有未保存的更改"
+    "noUnsavedChanges": "没有未保存的更改",
+    "changesToApply": "{{count}} 项待应用的更改"
   },
   "runWorkspaceSourceInspection": {
     "noRecordedFailure": "No recorded system recovery failure.",
@@ -21166,7 +21355,8 @@
       "agentSingular": "代理",
       "cloudUnreachable": "无法连接 Paperclip Cloud 以启动 {{app}} 登录。请稍后重试。",
       "cloudMisconfigured": "此实例未配置通过 Paperclip Cloud 的 {{app}} 登录。请联系实例管理员完成 Paperclip Cloud 设置。",
-      "cloudNotAvailable": "此实例已连接到 {{brand}}，但 {{app}} 登录当前不可用。请稍后重试或联系实例管理员。"
+      "cloudNotAvailable": "此实例已连接到 {{brand}}，但 {{app}} 登录当前不可用。请稍后重试或联系实例管理员。",
+      "secureSignIn": "安全登录"
     }
   },
   "tailscale": {
@@ -21783,7 +21973,9 @@
     "checkingAccess": "正在检查文件恢复访问权限…",
     "inspectingSource": "正在检查记录的文件来源…",
     "notFinished": "文件恢复尚未完成。已保存的文件仍受保护，尚未应用。",
-    "replaced": "此文件恢复已被替换。检查其状态以显示该任务当前的恢复情况。"
+    "replaced": "此文件恢复已被替换。检查其状态以显示该任务当前的恢复情况。",
+    "diskFullRetry": "{{brand}} 保存文件时沙盒磁盘已满。请释放空间，然后使用“重试”保存文件并完成任务。",
+    "gitOperationRetry": "{{brand}} 保存文件时仍有 Git 操作在进行。请完成或中止该操作，然后使用“重试”保存文件并完成任务。"
   },
   "agentBudgetsPanel": {
     "loadFailed": "无法加载预算数据。正在显示该 Agent 已保存的月度预算。"
@@ -22113,7 +22305,11 @@
       "newArea": "新建领域",
       "addArea": "添加领域",
       "addResponsibility": "添加责任区",
-      "couldntRestore": "无法恢复领域。"
+      "couldntRestore": "无法恢复领域。",
+      "filterResponsibilities": "筛选责任区",
+      "filterRoutines": "例行任务",
+      "filterHasRoutines": "有例行任务",
+      "filterNoRoutines": "无例行任务"
     },
     "outOfDateSr": "（已过期）",
     "anAgent": "某个代理",
@@ -22588,7 +22784,11 @@
       "addResponsibility": "添加责任",
       "addToArea": "向{{name}}添加责任",
       "noAreas": "还没有领域。",
-      "noMatch": "没有与“{{query}}”匹配的内容。"
+      "noMatch": "没有与“{{query}}”匹配的内容。",
+      "clearFilter": "清除筛选",
+      "noRoutines": "你的责任区都还没有例行任务。",
+      "allHaveRoutines": "每个责任区都至少有一个例行任务。",
+      "noMatchFiltered": "此筛选条件下没有与“{{query}}”匹配的内容。"
     },
     "persona": {
       "whoseDashboard": "谁的仪表盘"
@@ -23016,7 +23216,12 @@
     "tryAgain": "重试",
     "promptDescriptionWithLink": "将此内容粘贴给你自己的代理（例如 Claude Code 或 Codex），在已登录代理应使用的 AWS 账户的电脑上执行。其中包含本次设置的临时链接，请勿分享。",
     "preparingPrompt": "正在准备提示词…",
-    "roleArnLabel": "角色 ARN"
+    "roleArnLabel": "角色 ARN",
+    "cliIntroHandoffTail": "，并在此显示进度，完成后退还角色。",
+    "cliIntroByHandTail": "，并告知要粘贴到「或手动完成」下方的角色 ARN。",
+    "agentRoleReady": "你的代理角色已就绪。测试连接以完成。",
+    "cliIntroWithCli": "{{roleAction}}，使用 AWS CLI",
+    "agentFinishedNoArn": "你的代理已完成，但没有提供 {{brand}} 可用的角色 ARN。请粘贴到「{{byHand}}」下方。"
   },
   "automationProposal": {
     "noResponsibility": "未归入责任区：该任务没有归属的责任区。",

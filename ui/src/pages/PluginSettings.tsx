@@ -132,7 +132,7 @@ export function PluginSettings() {
     setBreadcrumbs([
       { label: selectedCompany?.name ?? t("nav.organization", { defaultValue: "Organization" }), href: "/dashboard" },
       { label: t("nav.settings", { defaultValue: "Settings" }), href: "/company/settings" },
-      { label: t("pluginSettings.plugins", { defaultValue: "Plugins" }), href: "/company/settings/instance/plugins" },
+      { label: t("pluginSettings.plugins", { defaultValue: "System plugins" }), href: "/company/settings/instance/plugins" },
       {
         label: plugin?.manifestJson?.displayName
           ?? plugin?.packageName

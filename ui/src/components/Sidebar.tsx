@@ -278,7 +278,7 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
           >
             <SidebarNavItem to="/agents" label={t("nav.agents", { defaultValue: "Agents" })} icon={Users} />
             <SidebarNavItem to="/skills" label={t("nav.skills", { defaultValue: "Skills" })} icon={Boxes} />
-            <SidebarNavItem to="/apps" label={t("nav.connectors", { defaultValue: "Connectors" })} icon={Unplug} />
+            <SidebarNavItem to="/apps" label={t("nav.plugins", { defaultValue: "Plugins" })} icon={Unplug} />
             <SidebarNavItem to="/activity" label={t("nav.audit", { defaultValue: "Audit" })} icon={History} />
           </SidebarSection>
         ) : null}
@@ -296,7 +296,7 @@ function ClassicSidebar({ children }: { children?: ReactNode }) {
               collapsible={{ open: organizationOpen, onOpenChange: setOrganizationOpen }}
             >
               <SidebarNavItem to="/org" label={t("nav.org", { defaultValue: "Org" })} icon={Network} />
-              <SidebarNavItem to="/apps" label={t("nav.connectors", { defaultValue: "Connectors" })} icon={Unplug} />
+              <SidebarNavItem to="/apps" label={t("nav.plugins", { defaultValue: "Plugins" })} icon={Unplug} />
               <SidebarNavItem to="/timeline" label={t("nav.timeline", { defaultValue: "Timeline" })} icon={GanttChartSquare} />
               <SidebarNavItem to="/costs" label={t("nav.costs", { defaultValue: "Costs" })} icon={DollarSign} />
               <SidebarNavItem to="/activity" label={t("nav.activity", { defaultValue: "Activity" })} icon={History} />

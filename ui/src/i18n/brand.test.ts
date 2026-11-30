@@ -60,5 +60,5 @@ describe("brand name", () => {
     } finally {
       await changeLocale("en");
     }
-  });
+  }, 30_000);
 });

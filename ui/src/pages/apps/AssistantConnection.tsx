@@ -19,6 +19,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { brandName, useTranslation } from "../../i18n";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { cn } from "@/lib/utils";
+import { PluginTile } from "./PluginMarketplace";
 
 export const ASSISTANT_CONNECTION_PATH = "/apps/assistant-connection";
 const connectionsKey = ["mcp-connections"];
@@ -73,6 +74,23 @@ export function AssistantConnectionCard({ onNavigate }: { onNavigate: (href: str
   </div>;
 }
 
+/** The same entry as a marketplace tile, for the Installed grid. Opening it shows the accounts and any load failure in full. */
+export function AssistantConnectionTile({ onNavigate }: { onNavigate: (href: string) => void }) {
+  const connections = useAssistantConnections();
+  const failed = connections.view.kind === "error";
+  return <PluginTile
+    slug="assistant-connection"
+    name="Assistant Connection (MCP)"
+    description={failed ? "Couldn’t load your connection status. Open it to try again." : "Use your Paperclip organization from Codex, Claude, OpenCode, or another assistant."}
+    brandKey="paperclip"
+    icon={<Paperclip className="size-8 shrink-0 p-1 text-foreground" aria-hidden="true" />}
+    state={failed ? "attention" : connections.loaded && connections.rows.length > 0 ? "connected" : "available"}
+    statusLabel={failed ? "Needs attention" : "Connected"}
+    action={null}
+    onOpen={() => onNavigate(ASSISTANT_CONNECTION_PATH)}
+  />;
+}
+
 /** Only copy user-visible, non-secret setup values. Never execute them here. */
 function CopyValue({ value, label }: { value: string; label: string }) {
   const { t } = useTranslation();
@@ -112,7 +130,7 @@ export function AssistantConnection({ initialAssistant = "codex" }: { initialAss
   } });
   useEffect(() => {
     setBreadcrumbs([
-      { label: t("nav.connectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       { label: t("assistantConnection.title", { defaultValue: "Assistant Connection (MCP)" }) },
     ]);
     return () => setBreadcrumbs([]);

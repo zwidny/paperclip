@@ -8,7 +8,7 @@ export function routineColumnGrid(columns: RoutineColumn[], selectMode = false) 
 }
 export function RoutineTable({ columns, children, label, selectMode = false }: { columns: RoutineColumn[]; children: ReactNode; label: string; selectMode?: boolean }) {
   const { t } = useTranslation();
-  return <div className="overflow-x-auto"><div role="table" aria-label={label} className="routine-table">
+  return <div className="max-w-full overflow-x-auto"><div role="table" aria-label={label} className="routine-table">
     <div role="row" className="routine-table-grid px-3 py-2 text-xs text-muted-foreground" style={{ gridTemplateColumns: routineColumnGrid(columns, selectMode) }}>
       {selectMode ? <span role="columnheader"><span className="sr-only">{t("routineTable.select", { defaultValue: "Select" })}</span></span> : null}
       <span role="columnheader">{t("routineTable.routine", { defaultValue: "Routine" })}</span>

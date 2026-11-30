@@ -11,7 +11,7 @@ import { useTranslation } from "../i18n";
 interface Connection {
   enabled: boolean;
   resourceUrl: string | null;
-  binding: { id: string; status: string; connected: boolean; subscriptionVerified: boolean; hasPendingChallenge: boolean;
+  binding: { id: string; status: string; connected: boolean; subscriptionVerified: boolean; subscriptionExpired?: boolean; hasPendingChallenge: boolean;
     assignment?: { status: string; attentionRequired: boolean } | null } | null;
 }
 
@@ -60,18 +60,21 @@ export function DotRunnerConnection({ companyId, agentId, bindingId, onBinding }
     ? buildDotSetupPrompt({ companyId, agentId, resourceUrl: state.data.resourceUrl, ...pairing })
     : "";
   return <div className="space-y-3">
-    <p className="text-sm text-muted-foreground">{t("dotRunnerConnection.intro", { defaultValue: "Dot manages its model and external tools. Paperclip supplies task coordination, people, assigned skills, and connected app tools. Dot can start a task directly from its conversation. Enable Read task attachments below to send assigned task file contents to OpenAI. Enable workspace files and commands for work in the assigned workspace. Provider usage and cost are unavailable; stopping a Paperclip run revokes access without confirming an external stop." })}</p>
+    <p className="text-sm text-muted-foreground">{t("dotRunnerConnection.intro", { defaultValue: "Dot manages its model and external tools. {{brand}} supplies task coordination, people, assigned skills, and connected app tools. Dot can start a task directly from its conversation. Enable Read task attachments below to send assigned task file contents to OpenAI. Enable workspace files and commands for work in the assigned workspace. Provider usage and cost are unavailable; stopping a {{brand}} run revokes access without confirming an external stop." })}</p>
     {state.data && !state.data.enabled && <p className="text-sm text-muted-foreground">{t("dotRunnerConnection.disabled", { defaultValue: "Enable OpenAI Dot in experimental settings." })}</p>}
     {state.data?.resourceUrl && <p className="text-sm break-all">{t("dotRunnerConnection.mcpUrlPrefix", { defaultValue: "Private plugin MCP URL: " })}<code>{state.data.resourceUrl}</code></p>}
     {b && <p className="text-sm">{t("dotRunnerConnection.connection", {
       status: b.status,
       subscription: b.subscriptionVerified
         ? t("dotRunnerConnection.subscriptionVerified", { defaultValue: "verified" })
-        : t("dotRunnerConnection.subscriptionRequired", { defaultValue: "required" }),
+        : b.subscriptionExpired
+          ? t("dotRunnerConnection.subscriptionExpired", { defaultValue: "expired" })
+          : t("dotRunnerConnection.subscriptionRequired", { defaultValue: "required" }),
       defaultValue: "Connection: {{status}}. Event subscription: {{subscription}}.",
     })}</p>}
+    {b?.subscriptionExpired && <p className="text-sm text-muted-foreground">{t("dotRunnerConnection.subscriptionExpiredHint", { defaultValue: "Event subscriptions last up to 24 hours. Ask the Dot to subscribe again to paperclip.dot.mailbox_updated. You do not need to pair it again." })}</p>}
     {b?.assignment && <p className="text-sm">{t("dotRunnerConnection.assignment", { status: b.assignment.status === "offered" ? t("dotRunnerConnection.assignmentOffered", { defaultValue: "waiting for Dot to accept" }) : t("dotRunnerConnection.assignmentAccepted", { defaultValue: "accepted by Dot" }), defaultValue: "Assignment: {{status}}." })}</p>}
-    {b?.assignment?.attentionRequired && <p className="text-sm text-destructive" role="alert">{t("dotRunnerConnection.attentionRequired", { defaultValue: "Dot has not reported useful activity for 15 minutes. Inspect the Dot before assigning replacement work; Paperclip cannot confirm its external stop." })}</p>}
+    {b?.assignment?.attentionRequired && <p className="text-sm text-destructive" role="alert">{t("dotRunnerConnection.attentionRequired", { defaultValue: "Dot has not reported useful activity for 15 minutes. Inspect the Dot before assigning replacement work; {{brand}} cannot confirm its external stop." })}</p>}
     {pairing && setupPrompt && b?.status === "pairing" && <div className="space-y-2">
       <AgentSetupPrompt
         prompt={setupPrompt}

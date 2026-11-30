@@ -25,7 +25,7 @@ import {
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useQueryView } from "@/components/QueryView";
-import { AlertTriangle, CheckCircle2, Copy, CircleHelp, ExternalLink, Eye, EyeOff, Hammer, Loader2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, CircleHelp, ExternalLink, Eye, EyeOff, Hammer, Loader2, X } from "lucide-react";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { AgentCharacter } from "@/components/AgentCharacter";
 import { AgentSelect } from "@/components/AgentMultiSelect";
@@ -115,17 +115,18 @@ export function isChatEndpointRepairing(
   );
 }
 
-export function ChatConnectionPurpose({ provider, onChat, onTools, slackLabels }: {
+export function ChatConnectionPurpose({ provider, onChat, onTools, onClose, slackLabels }: {
   provider: ChatProvider;
   onChat: () => void;
   onTools: () => void;
+  onClose?: () => void;
   slackLabels?: string[];
 }) {
   const { t } = useTranslation();
   const { setBreadcrumbs } = useBreadcrumbs();
   useEffect(() => {
     setBreadcrumbs([
-      { label: t("chatSetup.breadcrumb.connectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       { label: t("chatSetup.purpose.breadcrumb", { defaultValue: "Choose connection" }) },
     ]);
     return () => setBreadcrumbs([]);
@@ -133,11 +134,18 @@ export function ChatConnectionPurpose({ provider, onChat, onTools, slackLabels }
   return (
       <div className="max-w-2xl space-y-6">
         <ChatSetupNavigation labels={provider === "slack" ? slackLabels ?? [t("chatSetup.nav.chooseAgent", { defaultValue: "Choose agent" }), t("chatSetup.nav.connect", { defaultValue: "Connect" })] : undefined} step={0} availableStep={0} onSelect={onChat} />
-        <div>
-          <h1 className="text-xl font-bold">{t("chatSetup.purpose.title", { defaultValue: "Choose how to connect" })}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("chatSetup.purpose.subtitle", { provider: providerNames[provider], defaultValue: "What should this {{provider}} connection do?" })}
-          </p>
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold">{t("chatSetup.purpose.title", { defaultValue: "Choose how to connect" })}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {t("chatSetup.purpose.subtitle", { provider: providerNames[provider], defaultValue: "What should this {{provider}} connection do?" })}
+            </p>
+          </div>
+          {onClose ? (
+            <Button type="button" variant="ghost" size="icon" className="-mt-1 -mr-2 shrink-0 text-muted-foreground" aria-label={t("common.close", { defaultValue: "Close" })} title={t("common.close", { defaultValue: "Close" })} onClick={onClose}>
+              <X aria-hidden />
+            </Button>
+          ) : null}
         </div>
         <div className="grid gap-3">
           <button
@@ -216,7 +224,7 @@ function ChatSdkEndpointSetup() {
 
   useEffect(() => {
     setBreadcrumbs([
-      { label: t("chatSetup.breadcrumb.connectors", { defaultValue: "Connectors" }), href: "/apps" },
+      { label: t("nav.plugins", { defaultValue: "Plugins" }), href: "/apps" },
       { label: t("chatSetup.breadcrumb.connectChat", { defaultValue: "Connect chat" }) },
     ]);
     return () => setBreadcrumbs([]);
@@ -468,6 +476,19 @@ function ChatSdkEndpointSetup() {
         tone: "error",
       }),
   });
+  const finishSpekoWithoutTest = useMutation({
+    mutationFn: () => chatEndpointsApi.finishSlackSetup(endpoint!.id),
+    onSuccess: (next) => {
+      syncEndpointSnapshot(next);
+      if (next.status === "active") navigate(`/apps/chat/${next.id}/settings`);
+    },
+    onError: (error) =>
+      pushToast({
+        title: "Couldn't finish setup",
+        body: describeError(error).body,
+        tone: "error",
+      }),
+  });
   const testConnection = useMutation({
     mutationFn: () => provider === "slack" ? chatEndpointsApi.finishSlackSetup(endpoint!.id) : chatEndpointsApi.test(endpoint!.id),
     onSuccess: (next) => {
@@ -542,7 +563,7 @@ function ChatSdkEndpointSetup() {
     );
 
   if (purpose === "choice" && provider !== "speko") {
-    return <ChatConnectionPurpose provider={provider} slackLabels={slackNavigation.labels} onChat={() => setPurpose("chat")} onTools={() => navigate(toolHref)} />;
+    return <ChatConnectionPurpose provider={provider} slackLabels={slackNavigation.labels} onChat={() => setPurpose("chat")} onTools={() => navigate(toolHref)} onClose={() => navigate("/apps")} />;
   }
 
   return (
@@ -663,7 +684,10 @@ function ChatSdkEndpointSetup() {
             <h1 className="text-xl font-bold">{t("chatSetup.speko.testTitle", { defaultValue: "Test your Speko voice connection" })}</h1>
             <p className="text-sm text-muted-foreground">{t("chatSetup.speko.testBody", { defaultValue: "Ask the agent to do some work, add a spoken follow-up, and listen for its result. Accepted work stays in Paperclip when you end the call." })}</p>
             <NativeVoiceConversation companyId={endpoint.companyId} endpointId={endpoint.id} agentName={selectedAgent?.name ?? endpoint.assignedAgentName} />
-            <SetupWizardFooter onSaveExit={() => navigate("/apps")}><Button disabled={testConnection.isPending} onClick={() => testConnection.mutate()}>{t("chatSetup.speko.verify", { defaultValue: "Verify test conversation" })}</Button></SetupWizardFooter>
+            <SetupWizardFooter onSaveExit={() => navigate("/apps")}>
+              <Button variant="outline" disabled={testConnection.isPending || finishSpekoWithoutTest.isPending} onClick={() => finishSpekoWithoutTest.mutate()}>{finishSpekoWithoutTest.isPending ? t("chatSetup.speko.finishing", { defaultValue: "Finishing…" }) : t("chatSetup.speko.skipTestFinish", { defaultValue: "Skip test & finish" })}</Button>
+              <Button disabled={testConnection.isPending || finishSpekoWithoutTest.isPending} onClick={() => testConnection.mutate()}>{t("chatSetup.speko.verify", { defaultValue: "Verify test conversation" })}</Button>
+            </SetupWizardFooter>
           </div>
         )}
         {endpoint && step === tryStep && provider !== "speko" && (!automaticSlack || automaticSlackComplete) && (

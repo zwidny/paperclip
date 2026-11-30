@@ -169,7 +169,7 @@ export function CompanySettingsSidebar() {
           {showPlugins && (
             <SidebarNavItem
               to={`${INSTANCE_SETTINGS_PATH_PREFIX}/plugins`}
-              label={t("settings.nav.plugins", { defaultValue: "Plugins" })}
+              label={t("settings.nav.plugins", { defaultValue: "System plugins" })}
               icon={Puzzle}
             />
           )}

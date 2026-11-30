@@ -183,7 +183,9 @@
       "customGatewayDescription": "Save the connection, then choose a model and test it with your agent.",
       "defaultAccount": "This will be your default {{source}} account.",
       "waitingForCodeEllipsis": "Waiting for code…",
-      "noBrowserSignInGoBack": "This environment does not support browser sign-in. Go back to use an API key or choose another model."
+      "noBrowserSignInGoBack": "This environment does not support browser sign-in. Go back to use an API key or choose another model.",
+      "connect": "Connect",
+      "signInTo": "Sign in to {{source}}"
     },
     "footer": {
       "back": "Back",
@@ -304,7 +306,8 @@
     "badgeDecisions": "decisions",
     "globalSearch": "Global search",
     "mainNavigation": "Main navigation",
-    "newTaskAction": "New task"
+    "newTaskAction": "New task",
+    "plugins": "Plugins"
   },
   "common": {
     "skipToMainContent": "Skip to Main Content",
@@ -879,7 +882,10 @@
     "runsBreakdownDetail": "{{api}} api · {{subscription}} subscription",
     "spend": "Spend",
     "toLabel": "To",
-    "tokens": "Tokens"
+    "tokens": "Tokens",
+    "debitEvents": "{{count}} total events in range",
+    "agentsPaused": "{{count}} agents paused",
+    "projectsPaused": "{{count}} projects paused"
   },
   "newAgent": {
     "step": {
@@ -2128,7 +2134,8 @@
         "body": "Choose which ones this profile should allow.",
         "review": "Review",
         "added_one": "{{app}} added {{count}} new tool since your last review",
-        "added_other": "{{app}} added {{count}} new tools since your last review"
+        "added_other": "{{app}} added {{count}} new tools since your last review",
+        "added": "{{app}} added {{count}} new tools since your last review"
       },
       "review": {
         "title": "Review new tools",
@@ -2212,7 +2219,8 @@
         "one": "An app",
         "two": "{{first}} and {{second}}",
         "many_one": "{{first}} and {{count}} more app",
-        "many_other": "{{first}} and {{count}} more apps"
+        "many_other": "{{first}} and {{count}} more apps",
+        "many": "{{first}} and {{count}} more apps"
       },
       "assignment": {
         "companyDefault": "Organization default",
@@ -2346,7 +2354,8 @@
     "copyAuditHash": "Copy audit hash",
     "copyAuditHashHint": "Copy the hash that identifies these exact arguments",
     "copyFailed": "Couldn’t copy",
-    "filtersAria": "Tool audit filters"
+    "filtersAria": "Tool audit filters",
+    "type": "Type"
   },
   "experimental": {
     "title": "Experimental",
@@ -2589,6 +2598,17 @@
         "description": "Let agents work in AWS through AWS's hosted MCP server, with short-lived credentials made for each connection.",
         "footnote": "Off by default. While off, the AWS connector cannot be set up or run.",
         "ariaLabel": "Toggle AWS connector experimental setting"
+      },
+      "cloudTrialInference": {
+        "title": "Cloud starter inference",
+        "description": "Lets new Cloud workspaces start their first agent right away (OpenCode / GPT-6 Luna via server proxy) before asking the user to connect a model provider.",
+        "ariaLabel": "Toggle Cloud starter inference experimental setting"
+      },
+      "antigravitySwarm": {
+        "title": "Google Antigravity swarm",
+        "description": "Start a comment on a Google Antigravity agent's task with /swarm to run its native swarm: a coordinator, helpers and a checker that work together in the task folder.",
+        "ariaLabel": "Toggle Google Antigravity swarm experimental setting",
+        "footnote": "Local computers with a Google sign-in only. Helper actions are approved automatically. {{brand}} does not sandbox the helpers: their shell commands can write outside the task folder, for example in temp directories."
       }
     }
   },
@@ -3620,7 +3640,8 @@
     "validationKeyCharset": "Keys use lowercase letters, numbers, dots, underscores and hyphens.",
     "validationKeyLength": "Use 120 characters or fewer for the key.",
     "validationNameLength": "Use 160 characters or fewer for the name.",
-    "vaultNameFallback": "your vault"
+    "vaultNameFallback": "your vault",
+    "discardConfirm": "Discard {{count}} pending import?"
   },
   "skillSources": {
     "breadcrumbSkills": "Skills",
@@ -3679,7 +3700,8 @@
       "deleteTitle": "Delete skills",
       "deleteDescription": "Remove them from the library. Detach skills used by agents first.",
       "reloadSource": "Reload source",
-      "removing": "Removing…"
+      "removing": "Removing…",
+      "descriptionWithCount": "Remove this repository from Sources. What should happen to its {{count}} imported skill?"
     },
     "dialog": {
       "uncheckedStayInstalled": "Unchecked skills stay installed.",
@@ -3710,10 +3732,14 @@
       "importSkills_one": "Import {{count}} skill",
       "importSkills_other": "Import {{count}} skills",
       "scanning": "Scanning…",
-      "findSkills": "Find skills"
+      "findSkills": "Find skills",
+      "repositoryCount": "{{count}} repository",
+      "viewFiles": "View {{count}} file",
+      "importSkills": "Import {{count}} skill"
     },
     "changeBranch": "Change branch",
-    "changingBranch": "Changing branch…"
+    "changingBranch": "Changing branch…",
+    "newSkillsAvailable": "{{count}} new skill available"
   },
   "skillStudio": {
     "breadcrumbSkills": "Skills",
@@ -4621,7 +4647,9 @@
     "speko": {
       "testTitle": "Test your Speko voice connection",
       "testBody": "Ask the agent to do some work, add a spoken follow-up, and listen for its result. Accepted work stays in {{brand}} when you end the call.",
-      "verify": "Verify test conversation"
+      "verify": "Verify test conversation",
+      "finishing": "Finishing…",
+      "skipTestFinish": "Skip test & finish"
     },
     "success": {
       "title": "Success",
@@ -5618,7 +5646,8 @@
       "banner_one": "This team references {{count}} external source",
       "banner_other": "This team references {{count}} external sources",
       "unsupportedInBrowser": "unsupported in browser install",
-      "unpinned": "unpinned"
+      "unpinned": "unpinned",
+      "banner": "This team references {{count}} external sources"
     },
     "hierarchy": {
       "rootAgent": "root agent",
@@ -5633,14 +5662,16 @@
       "title": "Secrets & env inputs",
       "titleWithCount_one": "Secrets & env inputs · {{count}}",
       "titleWithCount_other": "Secrets & env inputs · {{count}}",
-      "required": "required"
+      "required": "required",
+      "titleWithCount": "Secrets & env inputs · {{count}}"
     },
     "externalSources": {
       "toggle_one": "External sources · {{count}}",
       "toggle_other": "External sources · {{count}}",
       "pinned": "Pinned",
       "unpinned": "Unpinned",
-      "unsupported": "Unsupported in browser install"
+      "unsupported": "Unsupported in browser install",
+      "toggle": "External sources · {{count}}"
     },
     "detail": {
       "installTeam": "Install team",
@@ -5687,7 +5718,9 @@
         "previewFailed": "Failed to load install preview.",
         "installFailed": "Install failed.",
         "enableLegacyAdapter": "Enable a legacy adapter before installing this team."
-      }
+      },
+      "installBlocked": "Install blocked: {{count}} errors",
+      "requiredSecretsMissing": "Required secrets missing: {{count}}"
     },
     "targetManager": {
       "help": "This team's root agents need a manager in your organization. Pick the agent who will become their parent. Internal team hierarchy is preserved.",
@@ -5716,7 +5749,8 @@
         "label": "Allow local-path sources",
         "description": "Required for local_path / agent_package sources. Development use only."
       },
-      "blockedNote": "This team has local-path sources. Enable “Allow local-path sources” to continue, or install it from the CLI."
+      "blockedNote": "This team has local-path sources. Enable “Allow local-path sources” to continue, or install it from the CLI.",
+      "banner": "This team references {{count}} external sources. Review each one and decide what to allow before continuing."
     },
     "skillPlan": {
       "banner": "Before agents are imported, the catalog resolves the skills they depend on. This is the resolution plan.",
@@ -5743,7 +5777,11 @@
         "starterTasks_one": "Starter tasks · {{count}}",
         "starterTasks_other": "Starter tasks · {{count}}",
         "adapterSelection_one": "Adapter selection · {{count}}",
-        "adapterSelection_other": "Adapter selection · {{count}}"
+        "adapterSelection_other": "Adapter selection · {{count}}",
+        "agents": "Agents · {{count}}",
+        "projects": "Projects · {{count}}",
+        "starterTasks": "Starter tasks · {{count}}",
+        "adapterSelection": "Adapter selection · {{count}}"
       },
       "noEnabledAdapter": "No enabled legacy adapter",
       "adapterNote": "Each imported agent defaults to its package adapter; override here before install. Deeper per-adapter model config is editable on the agent after install.",
@@ -5783,7 +5821,10 @@
       "projects_one": "{{count}} project",
       "projects_other": "{{count}} projects",
       "routines_one": "{{count}} routine",
-      "routines_other": "{{count}} routines"
+      "routines_other": "{{count}} routines",
+      "agents": "{{count}} agents",
+      "projects": "{{count}} projects",
+      "routines": "{{count}} routines"
     },
     "breadcrumbs": {
       "orgChart": "Org Chart",
@@ -5823,7 +5864,10 @@
         "optional_one": "Optional · {{count}}",
         "optional_other": "Optional · {{count}}",
         "installed_one": "Installed · {{count}}",
-        "installed_other": "Installed · {{count}}"
+        "installed_other": "Installed · {{count}}",
+        "bundled": "Bundled · {{count}}",
+        "optional": "Optional · {{count}}",
+        "installed": "Installed · {{count}}"
       },
       "toast": {
         "title": "Team installed",
@@ -6681,7 +6725,9 @@
       "revoke": "Revoke connection"
     },
     "pendingChallenge": "Waiting for Dot to read and confirm the harmless mailbox challenge.",
-    "connectionFailed": "Connection failed"
+    "connectionFailed": "Connection failed",
+    "subscriptionExpired": "expired",
+    "subscriptionExpiredHint": "Event subscriptions last up to 24 hours. Ask the Dot to subscribe again to paperclip.dot.mailbox_updated. You do not need to pair it again."
   },
   "subscriptionCost": {
     "title": "Subscriptions",
@@ -7304,7 +7350,8 @@
       "thresholdAria": "Usage threshold",
       "unavailable": "This connection pool is no longer available.",
       "usedBy": "Used by",
-      "viewerOnly": "A connection manager can view and edit connection pools."
+      "viewerOnly": "A connection manager can view and edit connection pools.",
+      "backToPlugins": "Plugins"
     },
     "provider": {
       "description": {
@@ -7665,7 +7712,9 @@
     "askFirstWhenEnabled": "Ask first when enabled",
     "signInCancelled": "Sign-in was cancelled. Try again when you’re ready.",
     "signInFailed": "Sign-in failed. Try again to finish connecting.",
-    "signInWindowClosed": "The sign-in window closed. Try again to finish connecting."
+    "signInWindowClosed": "The sign-in window closed. Try again to finish connecting.",
+    "needsKeys": "needs {{count}} keys",
+    "foundApps": "We found {{count}} apps in that config"
   },
   "mcpHelp": {
     "getHelpAria": "Get help creating an MCP config",
@@ -7924,7 +7973,8 @@
       "count_one": "{{count}} tool",
       "count_other": "{{count}} tools",
       "none": "No tools allowed",
-      "unavailable": "Profile unavailable"
+      "unavailable": "Profile unavailable",
+      "count": "{{count}} tool"
     },
     "toast": {
       "onTitle": "Gateway on",
@@ -7933,7 +7983,10 @@
       "offBody": "{{name}} is off — every client goes silent.",
       "errorTitle": "Couldn't update the gateway"
     },
-    "controls": "Gateway controls"
+    "controls": "Gateway controls",
+    "appCount": "{{count}} app",
+    "activeCount": "{{count}} active",
+    "expiringCount": "{{count}} expiring"
   },
   "assistantConnection": {
     "title": "Assistant Connection (MCP)",
@@ -8064,7 +8117,9 @@
       "deleteFailedTitle": "Couldn't delete the connection",
       "pleaseTryAgain": "Please try again."
     },
-    "setupProgress": "Setup progress"
+    "setupProgress": "Setup progress",
+    "reviewWaiting": "{{count}} action is waiting for your OK",
+    "attentionBanner": "{{count}} connection needs attention"
   },
   "appIdentities": {
     "loadError": "We couldn't load who this connection acts as. Reload the page to try again.",
@@ -8128,7 +8183,8 @@
       "refreshHint": "Refresh access to load the current repository list.",
       "missingPrefix": "Missing an organization or repository?",
       "configureAccess": "Configure access on GitHub",
-      "missingSuffix": ", then refresh this list."
+      "missingSuffix": ", then refresh this list.",
+      "selectedCount": "{{count}} selected repositories"
     },
     "revokeOwnTitle": "Revoke your {{provider}} identity?",
     "revokeThisTitle": "Revoke this {{provider}} identity?",
@@ -8137,7 +8193,8 @@
     "revokeOtherBody": "Agents will stop acting as this person. They can connect again themselves; no one else can do it for them.",
     "revokeSharedPerUserBody": "Installed agents lose this shared identity immediately.",
     "revokeSharedBody": "Eligible members and installed agents will lose this shared identity immediately.",
-    "revokeIdentity": "Revoke identity"
+    "revokeIdentity": "Revoke identity",
+    "peopleSelected": "{{count}} people selected"
   },
   "appAdvanced": {
     "credentialUnavailable": "You don't have permission to replace this identity's credential.",
@@ -8275,7 +8332,10 @@
       "errorCount_other": "{{count}} errors",
       "failedPrefix": "Preview failed:",
       "requestIncomplete": "the request did not complete.",
-      "retryAdvice": "Retry, or re-export the package without large attachments to shrink it."
+      "retryAdvice": "Retry, or re-export the package without large attachments to shrink it.",
+      "filesSelected": "{{selected}} / {{count}} file selected",
+      "conflictCount": "{{count}} conflict",
+      "errorCount": "{{count}} error"
     },
     "conflicts": {
       "heading": "Renames",
@@ -8284,7 +8344,8 @@
       "skip": "skip",
       "skipped": "skipped",
       "confirmed": "confirmed",
-      "confirmRename": "confirm rename"
+      "confirmRename": "confirm rename",
+      "itemCount": "{{count}} item"
     },
     "adapters": {
       "heading": "Adapters",
@@ -8299,7 +8360,8 @@
       "runnerUnavailable": "{{brand}} Runner is unavailable here. Choose a runner or another harness explicitly.",
       "providerRequiresExperimental": "{{brand}} Runner provider {{provider}} requires its experimental feature to be enabled. This import keeps its saved harness until you choose another one.",
       "chooseAvailableHarness": "Choose an available harness",
-      "runnerProviderNeedsFlag": "{{brand}} Runner provider {{provider}} requires its experimental feature to be enabled. This import keeps its saved harness until you choose another one."
+      "runnerProviderNeedsFlag": "{{brand}} Runner provider {{provider}} requires its experimental feature to be enabled. This import keeps its saved harness until you choose another one.",
+      "agentCount": "{{count}} agent"
     },
     "errors": {
       "selectZip": "Select a .zip organization package.",
@@ -8325,7 +8387,8 @@
       "leftPausedNote": "Anything left paused here stays visible on the company's Agents and Routines pages, which offer the same resume actions — nothing is lost if you leave this page.",
       "someFailedTitle": "Some items were not activated",
       "someFailedBody_one": "{{count}} item failed to activate; the rest were activated.",
-      "someFailedBody_other": "{{count}} items failed to activate; the rest were activated."
+      "someFailedBody_other": "{{count}} items failed to activate; the rest were activated.",
+      "someFailedBody": "{{count}} item failed to activate; the rest were activated."
     },
     "expired": {
       "title": "Import completed",
@@ -8348,7 +8411,11 @@
       "routineCount_other": "{{count}} routines",
       "skillResults": "Skill import results",
       "renamedAs": "as {{slug}}",
-      "goToDashboard": "Go to dashboard"
+      "goToDashboard": "Go to dashboard",
+      "agentCount": "{{count}} agent",
+      "skillCount": "{{count}} skill",
+      "projectCount": "{{count}} project",
+      "routineCount": "{{count}} routine"
     },
     "resume": {
       "title": "Resume watching import",
@@ -8383,7 +8450,8 @@
       "previewing": "Previewing...",
       "preview": "Preview import",
       "choosePackageHint": "Choose a package above to enable the preview.",
-      "importInProgress": "Import in progress — the package and settings unlock when it finishes."
+      "importInProgress": "Import in progress — the package and settings unlock when it finishes.",
+      "fileCount": "{{count}} file"
     },
     "transfer": {
       "uploadingPart": "Uploading part {{current}} of {{total}} — {{uploaded}} of {{totalBytes}} uploaded.",
@@ -8407,7 +8475,8 @@
       "importFailedBody": "Failed to apply import.",
       "packageReadFailedTitle": "Package read failed",
       "packageReadFailedBody": "Failed to read folder."
-    }
+    },
+    "importFiles": "Import {{count}} file"
   },
   "companyExport": {
     "organizationFallback": "Organization",
@@ -8424,7 +8493,8 @@
       "downloadedTitle": "Export downloaded",
       "downloadedBody_one": "{{count}} file exported as {{name}}.zip",
       "downloadedBody_other": "{{count}} files exported as {{name}}.zip",
-      "buildFailedBody": "Failed to build export package."
+      "buildFailedBody": "Failed to build export package.",
+      "downloadedBody": "{{count}} file exported as {{name}}.zip"
     },
     "selectOrganization": "Select an organization to export.",
     "cancelled": {
@@ -8464,7 +8534,10 @@
     "cancelledUpdate": {
       "title": "Preview update cancelled",
       "description": "The previous preview remains available. Retry when you are ready."
-    }
+    },
+    "exportingFiles": "Exporting {{selected}} of {{count}} file",
+    "warningCount": "{{count}} warning",
+    "exportFiles": "Export {{selected}} file"
   },
   "statusCards": {
     "experimental": "Experimental",
@@ -8613,7 +8686,11 @@
     "archivedMeta": "archived {{archivedDate}} · last summary {{lastSummaryDate}}",
     "lifetimeCost": " · lifetime {{tokens}} / {{cost}}",
     "view": "View",
-    "restore": "Restore"
+    "restore": "Restore",
+    "integratedChanges": "{{count}} change",
+    "todayUpdates": "Today: {{count}} update · {{tokens}} · {{cost}}",
+    "changesCount": " · {{count}} changes",
+    "showArchived": "Show archived ({{count}})"
   },
   "timeline": {
     "rangeErrorMissing": "Choose a start and end date.",
@@ -8654,7 +8731,8 @@
     "kickedOffBy": "kicked off by: {{name}}",
     "retrySuffix": " · retry",
     "dragLeftHandle": "Drag left edge to resize visible range",
-    "dragRightHandle": "Drag right edge to resize visible range"
+    "dragRightHandle": "Drag right edge to resize visible range",
+    "runsCount": "{{count}} run"
   },
   "routinesPage": {
     "createdTitle": "Routine created",
@@ -8756,7 +8834,9 @@
     "groupAgent": "Agent",
     "groupNone": "None",
     "newFolder": "New folder",
-    "select": "Select"
+    "select": "Select",
+    "routinesMovedBody": "{{count}} routine filed.",
+    "routineCount": "{{count}} routine"
   },
   "routineDetail": {
     "sectionOverview": "Overview",
@@ -8944,7 +9024,8 @@
       "removing": "Removing…",
       "removeConnection": "Remove connection",
       "poolKeptDialog": "The connections in this pool are kept.",
-      "removedAndDeleting": "Connection removed. Deleting its saved data."
+      "removedAndDeleting": "Connection removed. Deleting its saved data.",
+      "remainingDescription": "This connection's saved credentials are deleted and agents lose access through it immediately. They can still use {{provider}} through {{count}} other active connection."
     },
     "chat": {
       "speko": "Talk with an agent using experimental browser voice.",
@@ -8970,7 +9051,18 @@
       "pasteConfigTitle": "Paste a config",
       "pasteConfigDescription": "Paste an existing setup snippet and connect it."
     },
-    "defaultUnavailable": "Default unavailable"
+    "defaultUnavailable": "Default unavailable",
+    "pluginFallback": "Plugin",
+    "statusNeedsAttention": "Needs attention",
+    "statusConnected": "Connected",
+    "accounts": "Accounts",
+    "pluginGone": "This plugin isn’t in the catalog anymore.",
+    "backToPlugins": "Back to Plugins",
+    "mostUsed": "Most used",
+    "newAndNoteworthy": "New and noteworthy",
+    "connectorKind": "Connector · {{category}}",
+    "connectionsCount": "{{count}} connections",
+    "attentionCount": "{{count}} needs attention"
   },
   "appsConnect": {
     "checkingComposio": "Checking saved Composio accounts…",
@@ -8991,7 +9083,10 @@
     "title": "Review",
     "description": "Actions your agents want to run that need your OK first. Approve, always-allow, or decline.",
     "selectOrganization": "Select an organization to review approvals.",
-    "waitingForOk": "Waiting for your OK"
+    "waitingForOk": "Waiting for your OK",
+    "nothingWaiting": "Nothing is waiting on you.",
+    "waiting_one": "{{count}} request from your plugins is waiting on you.",
+    "waiting_other": "{{count}} requests from your plugins are waiting on you."
   },
   "appRailway": {
     "title": "Railway operations",
@@ -9931,7 +10026,8 @@
     "reviewWhileSaving": "Review on GitHub while the current run finishes saving its work.",
     "reviewThenVerify": "Review on GitHub, then check status to have the agent verify the result.",
     "keepSendingWhileWaiting": "You can keep sending instructions while the agent waits.",
-    "replyWakesAgent": "Sending a reply wakes the agent now — before the scheduled check."
+    "replyWakesAgent": "Sending a reply wakes the agent now — before the scheduled check.",
+    "replyRechecksUsage": "Sending a reply checks usage again now. The agent starts as soon as usage is available."
   },
   "scheduledRetry": {
     "badgeContinuation": "Continuation scheduled",
@@ -10363,7 +10459,9 @@
       "hintInvalidFormat": "Check the field formats above — a value may be the wrong type or shape.",
       "hintInvalidAdvanced": "Open “More options” to confirm any advanced fields are filled in correctly.",
       "hintRateLimit": "The app is rate-limiting calls right now — wait a moment and run it again.",
-      "hintGeneric": "Check the inputs above and try again."
+      "hintGeneric": "Check the inputs above and try again.",
+      "workedRows": "Worked. {{count}} rows came back.",
+      "moreFieldsInRaw": "{{count}} more fields in the raw response"
     },
     "browserUse": {
       "maxCost": "Maximum cost per browser run (USD)",
@@ -10482,11 +10580,16 @@
       "riskLevelTitle": "{{brand}} classified this action as {{riskLevel}}",
       "actionPermissionAria": "{{title}} permission",
       "optionAria": "{{title}}: {{label}}",
-      "test": "Test"
+      "test": "Test",
+      "selectedCount": "{{count}} agents selected"
     },
     "openGithubInstallationSettings": "Open installation settings on GitHub",
     "recentActivity": "Recent activity",
-    "openInstallationSettings": "Open installation settings on GitHub"
+    "openInstallationSettings": "Open installation settings on GitHub",
+    "audienceMembers": "{{count}} members can use this identity.",
+    "toastFoundActions": "Found {{count}} actions",
+    "toastQuarantined": "{{count}} new actions need your OK.",
+    "backToLabel": "Back to {{label}}"
   },
   "appNotConnected": {
     "appFallback": "App",
@@ -10511,7 +10614,8 @@
     "connect": "Connect",
     "permissionsPaused": "Permissions paused",
     "permissionsPausedBody": "Reconnect this app to edit who can use it and which actions need a human first.",
-    "permissionsRetainedNote": "Previous setup is retained for reconnect, but access controls stay read-only until the app is online."
+    "permissionsRetainedNote": "Previous setup is retained for reconnect, but access controls stay read-only until the app is online.",
+    "connectedCount": "{{count}} connected"
   },
   "composer": {
     "chooseAgent": "Choose an agent",
@@ -11380,7 +11484,10 @@
     "markerAiConnectionNeeded": "AI connection needed",
     "markerStopped": "Stopped",
     "markerCouldntStart": "Couldn't start",
-    "markerRunFailed": "Run failed"
+    "markerRunFailed": "Run failed",
+    "runStatusSwarmDidNotStart": "Swarm did not start",
+    "runStatusSwarmDidNotFinish": "Swarm did not finish",
+    "swarmDidNotStartDetail": "Swarm did not start, and nothing was changed. Send /swarm again to try once more."
   },
   "toolVerbs": {
     "unnamedTool": "Unnamed tool",
@@ -12094,7 +12201,8 @@
     "nextPage": "Next page",
     "range_one": "{{from}}–{{to}} of {{total}} message",
     "range_other": "{{from}}–{{to}} of {{total}} messages",
-    "filtersAria": "Commentary filters"
+    "filtersAria": "Commentary filters",
+    "range": "{{from}}–{{to}} of {{total}} messages"
   },
   "observability": {
     "conflict": "Another administrator changed these settings. Reload the saved settings to continue.",
@@ -12430,7 +12538,8 @@
     "columnRisk": "Risk",
     "columnSource": "Source",
     "accessProfiles": "Access profiles",
-    "orgDefault": "Organization default"
+    "orgDefault": "Organization default",
+    "toolCount": "{{count}} tools"
   },
   "legacyInbox": {
     "agentErrorsOne": "agent has errors",
@@ -12472,7 +12581,8 @@
     "agentNeedsHelp": "The agent needs your help",
     "taskArchived": "Task archived",
     "unableToRetryRun": "Unable to retry run",
-    "reviewProviderBilling": "Review provider billing and usage"
+    "reviewProviderBilling": "Review provider billing and usage",
+    "agentsWithErrors": "agents have errors"
   },
   "legacyIssues": {
     "boardLimit": "Some board columns are showing up to {{count}} tasks. Refine filters or search to reveal the rest.",
@@ -12608,7 +12718,8 @@
     "relatedCases": "Related cases",
     "relatedTasks": "Related tasks",
     "updated": "Updated",
-    "viewInAudit": "View in Audit"
+    "viewInAudit": "View in Audit",
+    "childrenCount": "Children {{count}}"
   },
   "agentRoster": {
     "agent": "Agent",
@@ -12767,7 +12878,14 @@
     "truncated": "Showing the first 250 entries.",
     "unexpectedError": "Unexpected error",
     "workspaceCount_one": "{{count}} workspace",
-    "workspaceCount_other": "{{count}} workspaces"
+    "workspaceCount_other": "{{count}} workspaces",
+    "importedToastBody": "{{count}} skills imported as references from {{project}}.",
+    "importCount": "Import {{count}} skills",
+    "workspaceCount": "{{count}} workspaces",
+    "scannableCount": "{{count}} scannable",
+    "resultImported": "{{count}} imported",
+    "resultUpdated": "{{count}} updated",
+    "resultSkipped": "{{count}} skipped"
   },
   "newTask": {
     "attachments": "Attachments",
@@ -12853,7 +12971,8 @@
     "variableValue": "Variable value",
     "version": "Version",
     "undo": "Undo",
-    "latest": "latest"
+    "latest": "latest",
+    "removeVariableSecret": "Remove variable"
   },
   "spekoIncomingCalls": {
     "approvalSent": "Approval was sent for this call. Earlier instructions were discarded. Follow the call in Activity.",
@@ -13080,7 +13199,8 @@
     "chatContacts": "Chat contacts",
     "searchChats": "Search chats",
     "createNewAgent": "Create a new agent",
-    "browseChats": "Browse chats"
+    "browseChats": "Browse chats",
+    "chooseAnAgent": "Choose an agent"
   },
   "approvalPayload": {
     "adapter": "Adapter",
@@ -13942,7 +14062,8 @@
     "truncated": "Showing the first 64 KB. The complete file is imported.",
     "backToSelection": "Back to selection",
     "openOnGithub": "Open on GitHub",
-    "validationFailedHint": "Preview unavailable for a package that failed validation."
+    "validationFailedHint": "Preview unavailable for a package that failed validation.",
+    "contentAudit": "Content audit · {{count}} notice"
   },
   "wizardToolsStep": {
     "loadingTools": "Loading tools…",
@@ -14559,7 +14680,10 @@
     "selectors": "Selectors",
     "noSelectors": "No selectors.",
     "deleteEntryAria": "Delete {{type}} entry",
-    "defaultBadge": "default {{action}}"
+    "defaultBadge": "default {{action}}",
+    "boundToAgents": "bound to {{count}} agents",
+    "bindingCount": "{{count}} bindings",
+    "toolCount": "{{count}} tools"
   },
   "instanceAccess": {
     "breadcrumbInstanceSettings": "Instance settings",
@@ -14584,7 +14708,8 @@
     "organizationAccessBody": "Toggle organization membership for this user. New access defaults to an active operator membership.",
     "saveOrgAccess": "Save organization access",
     "currentMemberships": "Current memberships",
-    "unset": "unset"
+    "unset": "unset",
+    "membershipCount": "{{count}} active organization memberships"
   },
   "documentDiff": {
     "revisionLabel": "rev {{number}} — {{time}} • {{actor}}",
@@ -14716,7 +14841,26 @@
     "signInIncomplete": "Sign-in didn’t finish",
     "retryHint": "Retry sign-in to get a fresh code. Your setup is saved.",
     "retrySignIn": "Retry sign-in",
-    "finishingSignIn": "Finishing sign-in…"
+    "finishingSignIn": "Finishing sign-in…",
+    "signInStepTwoSubmitted": "2. Return to this window and enter the authorization code.",
+    "signInStepTwoDisplayed": "2. Enter the code below in the sign-in window.",
+    "signIn": "Sign in",
+    "thenPasteRedirectUrl": " then paste the redirect URL below",
+    "antigravityOptionalRedirectPrefix": "Finish signing in in the Antigravity browser window, then return here. If your browser is on another machine and the",
+    "antigravityOptionalRedirectSuffix": "redirect page won’t load, copy the full URL from your address bar and paste it below.",
+    "antigravityRedirectPrefix": "After signing in to Antigravity, your browser will redirect to a",
+    "antigravityRedirectSuffix": "page that won’t load. Copy the full URL from your browser’s address bar and paste it below.",
+    "antigravityRedirectUrl": "Antigravity redirect URL",
+    "antigravityRedirectPlaceholder": "Paste http://127.0.0.1:... URL here",
+    "submitRedirectUrl": "Submit redirect URL",
+    "finishAntigravitySignIn": "Finish signing in in the Antigravity browser window, then return here.",
+    "signInStepOneWithCode": "1. Sign into your {{provider}} account and copy the authorization code.",
+    "signInStepOne": "1. Sign into your {{provider}} account.",
+    "preparingSignInCta": "Preparing sign-in…",
+    "startSignIn": "Start sign in",
+    "connecting": "Connecting",
+    "signInToSource": "Sign in to {{source}}",
+    "connect": "Connect"
   },
   "projectAccess": {
     "thisAgent": "This agent",
@@ -14971,7 +15115,8 @@
     "creator": "Creator",
     "noCreatorsMatch": "No creators match.",
     "assignee": "Assignee",
-    "label": "Label"
+    "label": "Label",
+    "updated": "Updated"
   },
   "taskListColumns": {
     "taskId": "Task ID",
@@ -16675,7 +16820,9 @@
     "createFailed": "Failed to create secret",
     "createHeading": "Create secret",
     "nameLabel": "Name",
-    "valueLabel": "Value"
+    "valueLabel": "Value",
+    "bindExistingFailed": "Failed to bind existing secret",
+    "rotateExistingFailed": "Failed to save new secret version"
   },
   "dashboardLive": {
     "activeRecent": "Active / recent",
@@ -16906,7 +17053,9 @@
     "developerDescriptionProduction": "Advanced setup for developers. Most teams never open this.",
     "connections": "Connections",
     "connectors": "Connectors",
-    "waitingForOkCount": "{{count}} waiting for your OK"
+    "waitingForOkCount": "{{count}} waiting for your OK",
+    "plugins": "Plugins",
+    "allPlugins": "All plugins"
   },
   "caseActivityFeed": {
     "activityFilter": "Activity filter",
@@ -17741,7 +17890,19 @@
     "actionFallback": "This action",
     "saveFailed": "Couldn’t save that",
     "pleaseTryAgain": "Please try again.",
-    "review": "Review"
+    "review": "Review",
+    "requestsAria": "Requests to review",
+    "loadingRequest": "Loading request…",
+    "approveToolAccess": "Approve tool access",
+    "alwaysAllowDetail": "This agent can run this action on this connection without asking again.",
+    "askFirstGeneric": "This action is set to Ask first, so it waits for your OK. Allow once runs it now.",
+    "openTask": "Open task",
+    "actionInApp": "{{action}} in {{app}}",
+    "fromAgent": "from {{name}}",
+    "moreForAction": "More for {{action}}",
+    "askFirstInApp": "{{action}} is set to Ask first in {{app}}, so it waits for your OK. Allow once runs it now.",
+    "requestedBy": "Requested by {{name}}.",
+    "openTaskChat": "Open task · Chat with {{name}}"
   },
   "auditHub": {
     "selectOrg": "Select an organization to view Audit."
@@ -18484,7 +18645,8 @@
   "appConnectionSidebar": {
     "allConnectors": "All connectors",
     "allApps": "All apps",
-    "needingReview": "needing review"
+    "needingReview": "needing review",
+    "navAriaLabel": "{{name}} navigation"
   },
   "appErrorBoundary": {
     "reloading": "Reloading {{brand}}…",
@@ -18620,7 +18782,16 @@
     "openFilePath": "Open file by path…"
   },
   "layout": {
-    "closeSidebar": "Close sidebar"
+    "closeSidebar": "Close sidebar",
+    "mobileDrawer": {
+      "chats": "Chats",
+      "agent": "Agent",
+      "settings": "Settings",
+      "apps": "Apps",
+      "skills": "Skills",
+      "section": "Section",
+      "workspace": "Workspace"
+    }
   },
   "memberMultiSelect": {
     "empty": "No members yet.",
@@ -20436,7 +20607,24 @@
       "byProjects": "By projects",
       "headingAssignedTo": "Assigned to",
       "byAssigned": "By assigned",
-      "headingGroupBy": "Group by"
+      "headingGroupBy": "Group by",
+      "historyControls": "Decision history controls",
+      "historyScopeHeading": "Whose decisions",
+      "outcomeHeading": "Outcome",
+      "sortByHeading": "Sort by",
+      "agentsHeading": "Agents",
+      "projectsHeading": "Projects",
+      "groupByHeading": "Group by",
+      "showingDetails": "Showing details",
+      "viewDetails": "View details",
+      "inboxViews": "Inbox views",
+      "nothingWaiting": "Nothing is waiting.",
+      "review": "Review",
+      "openReviewArtifacts": "Open review artifacts",
+      "noLongerWaiting": "This is no longer waiting on you.",
+      "closeArtifact": "Close {{artifact}}",
+      "openArtifact": "Open {{artifact}}",
+      "closeReviewTab": "Close {{label}}"
     },
     "taskCommitment": {
       "noTasksCreated": "No tasks were created."
@@ -20675,7 +20863,8 @@
     "configurationFallback": "configuration",
     "noConfigurationChanges": "No configuration changes",
     "agentYamlAria": "Agent YAML configuration",
-    "noUnsavedChanges": "No unsaved changes"
+    "noUnsavedChanges": "No unsaved changes",
+    "changesToApply": "{{count}} changes to apply"
   },
   "runWorkspaceSourceInspection": {
     "noRecordedFailure": "No recorded system recovery failure.",
@@ -21166,7 +21355,8 @@
       "agentSingular": "agent",
       "cloudUnreachable": "Paperclip couldn’t reach Paperclip Cloud to start {{app}} sign-in. Try again in a moment.",
       "cloudMisconfigured": "{{app}} sign-in through Paperclip Cloud isn’t set up on this instance. Ask your instance administrator to finish the Paperclip Cloud settings.",
-      "cloudNotAvailable": "This instance is connected to {{brand}}, but {{app}} sign-in is not currently available. Try again shortly or contact your instance administrator."
+      "cloudNotAvailable": "This instance is connected to {{brand}}, but {{app}} sign-in is not currently available. Try again shortly or contact your instance administrator.",
+      "secureSignIn": "Secure sign-in"
     }
   },
   "tailscale": {
@@ -21783,7 +21973,9 @@
     "checkingAccess": "Checking file recovery access…",
     "inspectingSource": "Inspecting the recorded file source…",
     "notFinished": "File recovery has not finished. The saved files remain protected and are not applied.",
-    "replaced": "This file recovery was replaced. Check its status to show the task’s current recovery."
+    "replaced": "This file recovery was replaced. Check its status to show the task’s current recovery.",
+    "diskFullRetry": "The sandbox disk was full when {{brand}} saved the files. Free space, then use Retry to save them and finish the task.",
+    "gitOperationRetry": "A Git operation was still in progress when {{brand}} saved the files. Finish or abort it, then use Retry to save them and finish the task."
   },
   "agentBudgetsPanel": {
     "loadFailed": "Budget data could not be loaded. Showing the agent's saved monthly budget."
@@ -22113,7 +22305,11 @@
       "newArea": "New area",
       "addArea": "Add area",
       "addResponsibility": "Add responsibility",
-      "couldntRestore": "Couldn’t restore the area."
+      "couldntRestore": "Couldn’t restore the area.",
+      "filterResponsibilities": "Filter responsibilities",
+      "filterRoutines": "Routines",
+      "filterHasRoutines": "Has routines",
+      "filterNoRoutines": "No routines"
     },
     "outOfDateSr": "(out of date)",
     "anAgent": "An agent",
@@ -22588,7 +22784,11 @@
       "addResponsibility": "Add a responsibility",
       "addToArea": "Add a responsibility to {{name}}",
       "noAreas": "No areas yet.",
-      "noMatch": "Nothing matches “{{query}}”."
+      "noMatch": "Nothing matches “{{query}}”.",
+      "clearFilter": "Clear filter",
+      "noRoutines": "None of your responsibilities have routines yet.",
+      "allHaveRoutines": "Every responsibility has at least one routine.",
+      "noMatchFiltered": "Nothing matches “{{query}}” with this filter."
     },
     "persona": {
       "whoseDashboard": "Whose dashboard"
@@ -23016,7 +23216,12 @@
     "tryAgain": "Try again",
     "promptDescriptionWithLink": "Paste this into your own agent, such as Claude Code or Codex, on a computer signed in to the AWS account agents should use. It includes a short-lived link for this setup, so don’t share it.",
     "preparingPrompt": "Preparing the prompt…",
-    "roleArnLabel": "Role ARN"
+    "roleArnLabel": "Role ARN",
+    "cliIntroHandoffTail": ", shows its progress here, and hands back the role when it finishes.",
+    "cliIntroByHandTail": " and tells you the role ARN to paste under Or do it by hand.",
+    "agentRoleReady": "Your agent’s role is ready. Test the connection to finish.",
+    "cliIntroWithCli": "{{roleAction}} with the AWS CLI",
+    "agentFinishedNoArn": "Your agent finished without a role ARN {{brand}} could use. Paste it under {{byHand}}."
   },
   "automationProposal": {
     "noResponsibility": "No responsibility: the task is not filed under one.",

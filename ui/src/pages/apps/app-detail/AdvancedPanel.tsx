@@ -9,7 +9,7 @@ import type {
   ToolConnection,
   ToolConnectionCredentialPolicy,
 } from "@paperclipai/shared";
-import { connectionCredentialConfigPath, credentialConfigPath, getAvailableConnectionMethod, humanizeConnectionDisplayName } from "@paperclipai/shared";
+import { connectionCredentialConfigPath, credentialConfigPath, getAvailableConnectionMethod, humanizeConnectionDisplayName, isGoogleWorkspaceConnectionConfig } from "@paperclipai/shared";
 import { toolsApi } from "@/api/tools";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,10 +23,12 @@ import { useToast } from "@/context/ToastContext";
 import { redactUrlSecrets } from "@/lib/redact-url-secrets";
 import { useAuthorizationWindow } from "@/hooks/useAuthorizationWindow";
 import { cn } from "@/lib/utils";
+import { connectionTransportLabel } from "@/lib/connection-transport-label";
 import { Link } from "@/lib/router";
 import { useTranslation } from "../../../i18n";
 import type { AppDetailSectionProps } from "./types";
 import { RevokeGrantDialog } from "./IdentitiesSection";
+import { GOOGLE_CONTENT_DELETION_NOTICE } from "@/features/connections/googleAccessRemoval";
 import { describeError } from "@/api/errors";
 import { useGoogleWorkspaceServiceGate } from "@/features/connections/GoogleWorkspaceServices";
 
@@ -479,7 +481,7 @@ function TechnicalDetails({ connection }: { connection: ToolConnection }) {
             <dt className="text-muted-foreground">{t("appAdvanced.address", { defaultValue: "Address" })}</dt>
             <dd className="break-all font-mono text-foreground">{connectionAddress(connection, t)}</dd>
             <dt className="text-muted-foreground">{t("appAdvanced.type", { defaultValue: "Type" })}</dt>
-            <dd className="text-foreground">{connectionTransportLabel(connection.transport, t)}</dd>
+            <dd className="text-foreground">{connectionTransportLabel(connection.transport)}</dd>
           </dl>
         </CollapsibleContent>
       </section>
@@ -536,6 +538,7 @@ export function DangerZone({
     ? connection.enabled === false || connection.status === "disabled"
     : false;
   const methodUnavailable = connection ? connectionMethodUnavailable(connection, galleryEntry) : false;
+  const googleWorkspace = isGoogleWorkspaceConnectionConfig(connection?.config, connection?.transportConfig);
 
   return (
     <Collapsible
@@ -655,6 +658,7 @@ export function DangerZone({
                       "Deletes credentials for {{app}} and removes agent access. Reconnecting requires a new sign-in or key.",
                   })}
                 </p>
+                {googleWorkspace ? <p className="text-xs text-muted-foreground">{GOOGLE_CONTENT_DELETION_NOTICE}</p> : null}
               </div>
               {confirming ? (
                 <div className="flex items-center gap-2">
@@ -687,7 +691,9 @@ export function DangerZone({
               onRevokeIdentity?.(revokeTarget);
               setRevokeTarget(null);
             }}
-          />
+          >
+            {googleWorkspace ? <p className="text-sm text-muted-foreground">{GOOGLE_CONTENT_DELETION_NOTICE}</p> : null}
+          </RevokeGrantDialog>
         ) : null}
       </section>
     </Collapsible>
@@ -704,12 +710,4 @@ export function connectionAddress(connection: ToolConnection, t?: TFunction): st
   return t ? t("appAdvanced.notSet", { defaultValue: "Not set" }) : "Not set";
 }
 
-export function connectionTransportLabel(transport: ToolConnection["transport"], t?: TFunction): string {
-  if (transport === "mcp_remote") {
-    return t ? t("appAdvanced.remoteHttp", { defaultValue: "Remote HTTP" }) : "Remote HTTP";
-  }
-  if (transport === "local_stdio") {
-    return t ? t("appAdvanced.localCommand", { defaultValue: "Local command" }) : "Local command";
-  }
-  return t ? t("appAdvanced.unknown", { defaultValue: "Unknown" }) : "Unknown";
-}
+export { connectionTransportLabel };

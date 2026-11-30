@@ -252,6 +252,8 @@ export function InstanceExperimentalSettings() {
     experimentalQuery.data?.enableSimplifiedEnglishInteractions === true;
   const enableFirstTaskPlanProposal =
     experimentalQuery.data?.enableFirstTaskPlanProposal === true;
+  const enableCloudTrialInference =
+    experimentalQuery.data?.enableCloudTrialInference === true;
   const enableSmokeLab = experimentalQuery.data?.enableSmokeLab === true;
   const autoRestartDevServerWhenIdle = experimentalQuery.data?.autoRestartDevServerWhenIdle === true;
   const isVisible = (key: InstanceFeatureKey) => !hiddenSettings.has(experimentalSettingKey(key));
@@ -333,20 +335,8 @@ export function InstanceExperimentalSettings() {
         />
 
         <ExperimentalToggleCard
-          title={t("experimental.cards.awsConnector.title", { defaultValue: "AWS connector" })}
-          description={t("experimental.cards.awsConnector.description", { defaultValue: "Let agents work in AWS through AWS's hosted MCP server, with short-lived credentials made for each connection." })}
-          footnote={t("experimental.cards.awsConnector.footnote", { defaultValue: "Off by default. While off, the AWS connector cannot be set up or run." })}
-          checked={experimentalQuery.data?.enableAwsConnector === true}
-          onCheckedChange={(checked) => toggleMutation.mutate({ enableAwsConnector: checked })}
-          disabled={toggleMutation.isPending}
-          settingKey="enableAwsConnector"
-          managed={managedKeys.enableAwsConnector}
-          ariaLabel={t("experimental.cards.awsConnector.ariaLabel", { defaultValue: "Toggle AWS connector experimental setting" })}
-        />
-
-        <ExperimentalToggleCard
           title={t("experimental.cards.betaSkills.title", { defaultValue: "Beta skills" })}
-          description={t("experimental.cards.betaSkills.description", { defaultValue: "Allow agents to pin beta releases of the Paperclip core skill. Disabling this returns every agent to the default live skill without removing saved pins." })}
+          description={t("experimental.cards.betaSkills.description", { defaultValue: "Allow agents to pin beta releases of the {{brand}} core skill. Disabling this returns every agent to the default live skill without removing saved pins." })}
           checked={enableBetaSkills}
           onCheckedChange={(checked) => toggleMutation.mutate({ enableBetaSkills: checked })}
           disabled={toggleMutation.isPending}
@@ -381,13 +371,26 @@ export function InstanceExperimentalSettings() {
         <ExperimentalToggleCard
           title={t("experimental.cards.chatConnectors.title", { defaultValue: "Chat connectors" })}
           description={t("experimental.cards.chatConnectors.description", { defaultValue: "Connect agents to Slack, Discord, Microsoft Teams, and Telegram conversations." })}
-          footnote={t("experimental.cards.chatConnectors.footnote", { defaultValue: "Turning this off hides experimental chat setup and connected-task controls. Existing chat connections keep running. AgentMail, GitHub review bots, and tool connectors are controlled separately." })}
+          footnote={t("experimental.cards.chatConnectors.footnote", { defaultValue: "Turning this off hides experimental chat setup and connected-task controls. Existing chat connections keep running. AgentMail, GitHub review bots, and tool connectors are unaffected." })}
           checked={enableChatConnectors}
           onCheckedChange={(checked) => toggleMutation.mutate({ enableChatConnectors: checked })}
           disabled={toggleMutation.isPending}
           settingKey="enableChatConnectors"
           managed={managedKeys.enableChatConnectors}
           ariaLabel={t("experimental.cards.chatConnectors.ariaLabel", { defaultValue: "Toggle chat connectors experimental setting" })}
+        />
+
+        <ExperimentalToggleCard
+          title={t("experimental.cards.cloudTrialInference.title", { defaultValue: "Cloud starter inference" })}
+          description={t("experimental.cards.cloudTrialInference.description", { defaultValue: "Lets new Cloud workspaces start their first agent right away (OpenCode / GPT-6 Luna via server proxy) before asking the user to connect a model provider." })}
+          checked={enableCloudTrialInference}
+          onCheckedChange={(checked) =>
+            toggleMutation.mutate({ enableCloudTrialInference: checked })
+          }
+          disabled={toggleMutation.isPending}
+          settingKey="enableCloudTrialInference"
+          managed={managedKeys.enableCloudTrialInference}
+          ariaLabel={t("experimental.cards.cloudTrialInference.ariaLabel", { defaultValue: "Toggle Cloud starter inference experimental setting" })}
         />
 
         <ExperimentalToggleCard
@@ -448,6 +451,18 @@ export function InstanceExperimentalSettings() {
           settingKey="enableMcpTasks"
           managed={managedKeys.enableMcpTasks}
           ariaLabel={t("experimental.cards.mcpTasks.ariaLabel", { defaultValue: "Toggle durable app actions experimental setting" })}
+        />
+
+        <ExperimentalToggleCard
+          title={t("experimental.cards.antigravitySwarm.title", { defaultValue: "Google Antigravity swarm" })}
+          description={t("experimental.cards.antigravitySwarm.description", { defaultValue: "Start a comment on a Google Antigravity agent's task with /swarm to run its native swarm: a coordinator, helpers and a checker that work together in the task folder." })}
+          footnote={t("experimental.cards.antigravitySwarm.footnote", { defaultValue: "Local computers with a Google sign-in only. Helper actions are approved automatically. {{brand}} does not sandbox the helpers: their shell commands can write outside the task folder, for example in temp directories." })}
+          checked={experimentalQuery.data?.enableAntigravitySwarm === true}
+          onCheckedChange={(checked) => toggleMutation.mutate({ enableAntigravitySwarm: checked })}
+          disabled={toggleMutation.isPending}
+          settingKey="enableAntigravitySwarm"
+          managed={managedKeys.enableAntigravitySwarm}
+          ariaLabel={t("experimental.cards.antigravitySwarm.ariaLabel", { defaultValue: "Toggle Google Antigravity swarm experimental setting" })}
         />
 
         <ExperimentalToggleCard
@@ -519,19 +534,7 @@ export function InstanceExperimentalSettings() {
         />
 
         <ExperimentalToggleCard
-          title={t("experimental.cards.githubReviewBots.title", { defaultValue: "GitHub review bots" })}
-          description={t("experimental.cards.githubReviewBots.description", { defaultValue: "Connect agents to GitHub with their own App identity to review pull requests and respond to issues." })}
-          footnote={t("experimental.cards.githubReviewBots.footnote", { defaultValue: "Independent of Chat connectors. Turning this off hides setup and management; existing bots keep running. GitHub tool connections stay available." })}
-          checked={experimentalQuery.data?.enableGitHubReviewBots === true}
-          onCheckedChange={(checked) => toggleMutation.mutate({ enableGitHubReviewBots: checked })}
-          disabled={toggleMutation.isPending}
-          settingKey="enableGitHubReviewBots"
-          managed={managedKeys.enableGitHubReviewBots}
-          ariaLabel={t("experimental.cards.githubReviewBots.ariaLabel", { defaultValue: "Toggle GitHub review bots experimental setting" })}
-        />
-
-        <ExperimentalToggleCard
-          title={t("experimental.cards.googleWorkspace.title", { defaultValue: "Google Workspace connector (Paperclip)" })}
+          title={t("experimental.cards.googleWorkspace.title", { defaultValue: "Google Workspace connector ({{brand}})" })}
           description={t("experimental.cards.googleWorkspace.description", { defaultValue: "Show the built-in Google Workspace connector for Gmail, Drive, and Calendar while Google verification is pending." })}
           footnote={t("experimental.cards.googleWorkspace.footnote", { defaultValue: "Off by default. While off, Google apps are offered through Composio and Arcade instead, and the built-in connector cannot be set up or run." })}
           checked={experimentalQuery.data?.enableGoogleWorkspaceConnector === true}
@@ -539,7 +542,7 @@ export function InstanceExperimentalSettings() {
           disabled={toggleMutation.isPending}
           settingKey="enableGoogleWorkspaceConnector"
           managed={managedKeys.enableGoogleWorkspaceConnector}
-          ariaLabel={t("experimental.cards.googleWorkspace.ariaLabel", { defaultValue: "Toggle Paperclip Google Workspace connector experimental setting" })}
+          ariaLabel={t("experimental.cards.googleWorkspace.ariaLabel", { defaultValue: "Toggle {{brand}} Google Workspace connector experimental setting" })}
         />
 
 

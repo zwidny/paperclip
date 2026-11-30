@@ -314,7 +314,7 @@ export function CompanySettings() {
           {t("companySettings.appearance.section", { defaultValue: "Appearance" })}
         </div>
         <div className="space-y-3">
-          <div className="flex items-start gap-4">
+          <div className="flex flex-wrap items-start gap-4">
             <div className="shrink-0">
               <CompanyPatternIcon
                 companyName={companyName || selectedCompany.name}
@@ -322,7 +322,7 @@ export function CompanySettings() {
                 className="rounded-(--rad-14)"
               />
             </div>
-            <div className="flex-1 space-y-3">
+            <div className="min-w-0 flex-1 space-y-3">
               <Field
                 label={t("companySettings.appearance.logoLabel", { defaultValue: "Logo" })}
                 hint={t("companySettings.appearance.logoHint", { defaultValue: "Upload a PNG, JPEG, WEBP, GIF, or SVG logo image." })}

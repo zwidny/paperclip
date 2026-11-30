@@ -29,6 +29,7 @@ import { ToolsPageHeader, LoadingState, RelativeTime } from "./shared";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { useTranslation } from "../../i18n";
 import { googleAccessRetrySummary } from "../../features/connections/googleAccessRemoval";
+import { auditTransportLabel } from "@/lib/connection-transport-label";
 
 const PAGE_SIZE = 50;
 const ALL = "__all";
@@ -291,7 +292,7 @@ function ActivityRow({
                 <DetailFact label={t("auditTool.reasonCode", { defaultValue: "Reason code" })} value={reasonCode} mono />
                 <DetailFact label={t("auditTool.actorType", { defaultValue: "Actor type" })} value={event.actorType ?? "—"} />
                 {runId ? <DetailFact label={t("auditTool.runId", { defaultValue: "Run ID" })} value={runId} mono /> : null}
-                {transport ? <DetailFact label={t("auditTool.transport", { defaultValue: "Transport" })} value={transport} mono /> : null}
+                {transport ? <DetailFact label={t("auditTool.type", { defaultValue: "Type" })} value={auditTransportLabel(transport)} /> : null}
                 {requestMethod && endpoint ? <DetailFact label={t("auditTool.httpRequest", { defaultValue: "HTTP request" })} value={`${requestMethod} ${endpoint}`} mono /> : null}
                 {mcpMethod ? <DetailFact label={t("auditTool.mcpMethod", { defaultValue: "MCP method" })} value={mcpMethod} mono /> : null}
                 {requestId ? <DetailFact label={t("auditTool.requestId", { defaultValue: "Request ID" })} value={requestId} mono /> : null}

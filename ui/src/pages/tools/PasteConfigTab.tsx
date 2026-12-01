@@ -29,6 +29,7 @@ import { McpConfigHelpDialog } from "./McpConfigHelpDialog";
 import { describeError } from "@/api/errors";
 import { ErrorState } from "./shared";
 import { useTranslation } from "../../i18n";
+import { oauthStartFailureMessage } from "@/features/connections/oauthFailureMessages";
 
 const SAMPLE_CONFIG = `{
   "mcpServers": {
@@ -195,9 +196,7 @@ export function PasteConfigTab({ companyId }: { companyId: string }) {
     onError: (error) => {
       authorization.cancel();
       setOAuthPhase("error");
-      setOAuthError(
-        describeError(error).body,
-      );
+      setOAuthError(oauthStartFailureMessage(error, describeError(error).body));
     },
   });
 

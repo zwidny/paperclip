@@ -30,6 +30,17 @@ function translated(t: TFunction | undefined, key: string, english: string): str
   return t ? t(`completedActivity.${key}`, { defaultValue: english }) : english;
 }
 
+/** Like translated, but also fills `{{placeholders}}` in the English fallback. */
+function translatedWith(
+  t: TFunction | undefined,
+  key: string,
+  english: string,
+  vars: Record<string, string>,
+): string {
+  if (t) return t(`completedActivity.${key}`, { defaultValue: english, ...vars });
+  return english.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => vars[name] ?? "");
+}
+
 /** Describe observed activities, never infer success from a finished group. */
 export function completedActivitySummary(items: Activity[], t?: TFunction) {
   const categories = new Map<
@@ -104,7 +115,17 @@ export function completedActivitySummary(items: Activity[], t?: TFunction) {
           // A failed check stays visible even when the compact label truncates.
           if (item.status === "failed") add(translated(t, "checkFailed", "Check failed"), p.icon, -1);
           else if (item.details.find((entry) => entry.label === "Status")?.value === "not_run") {
-            add(translated(t, "skippedChecks", "Skipped checks"), p.icon, order);
+            const check = item.summary?.trim();
+            const named = check && !/^verification-\d+$/.test(check);
+            const label = named
+              ? translatedWith(t, "checkNotRunNamed", "Check not run: {{check}}", { check: check ?? "" })
+              : translated(t, "checkNotRun", "Check not run");
+            const detail = item.details.find(entry => entry.label === "Detail")?.value.trim();
+            const reason = item.details.find(entry => entry.label === "Reason Code")?.value;
+            const why = detail || (reason && reason !== "other" ? reason.replaceAll("_", " ") : null);
+            add(why
+              ? translatedWith(t, "checkNotRunWithReason", "{{label}} — {{reason}}", { label, reason: why })
+              : label, p.icon, order);
           } else add(translated(t, "ranChecks", "Ran checks"), p.icon, order);
           continue;
         }

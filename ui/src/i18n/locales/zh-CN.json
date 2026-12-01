@@ -129,7 +129,8 @@
     "company": {
       "title": "您的组织叫什么名字？",
       "nameLabel": "名称",
-      "namePlaceholder": "例如：Northwind Labs"
+      "namePlaceholder": "例如：Acme 公司、市场部、Bob 的团队",
+      "nameHint": "你随时可以修改"
     },
     "agent": {
       "title": "创建第一个 Agent",
@@ -198,13 +199,14 @@
       "signInTo": "登录 {{source}}",
       "creating": "创建中...",
       "launching": "启动中...",
-      "connecting": "连接中",
+      "connecting": "连接中…",
       "testing": "测试中…",
       "creatingAgent": "正在创建您的 Agent…",
       "testingConnection": "正在测试连接…",
       "connectingNow": "正在连接…",
       "continueTo": "继续前往 {{source}}",
-      "waitingForAuth": "正在等待认证…"
+      "waitingForAuth": "正在等待认证…",
+      "preparingComputer": "正在准备你的 Agent 电脑…"
     },
     "review": {
       "title": "准备开始...",
@@ -899,7 +901,7 @@
     "adapter": "Adapter",
     "environment": "环境",
     "saveAndExit": "保存并退出",
-    "preparing": "正在准备 Agent 运行环境…",
+    "preparing": "正在准备你的 Agent 电脑…",
     "retryPreparation": "重试准备",
     "selectOrganization": "选择一个组织以创建 Agent。",
     "loadingAgent": "正在加载你的 Agent…",
@@ -11391,7 +11393,10 @@
     "checkFailed": "检查失败",
     "skippedChecks": "跳过了检查",
     "ranChecks": "运行了检查",
-    "switchedModels": "切换了模型"
+    "switchedModels": "切换了模型",
+    "checkNotRun": "检查未运行",
+    "checkNotRunNamed": "检查未运行：{{check}}",
+    "checkNotRunWithReason": "{{label}} — {{reason}}"
   },
   "taskChatThread": {
     "afterFinalResponse": "（已在返回最终回复后）",
@@ -14860,7 +14865,9 @@
     "startSignIn": "开始登录",
     "connecting": "正在连接",
     "signInToSource": "登录 {{source}}",
-    "connect": "连接"
+    "connect": "连接",
+    "waitingForCode": "正在等待授权码…",
+    "waiting": "正在等待…"
   },
   "projectAccess": {
     "thisAgent": "此 Agent",

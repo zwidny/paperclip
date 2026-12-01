@@ -129,7 +129,8 @@
     "company": {
       "title": "您的組織叫什麼名字？",
       "nameLabel": "名稱",
-      "namePlaceholder": "例如：Northwind Labs"
+      "namePlaceholder": "例如：Northwind Labs",
+      "nameHint": "You can always change this later"
     },
     "agent": {
       "title": "建立第一個 Agent",
@@ -204,7 +205,8 @@
       "testingConnection": "正在測試連線…",
       "connectingNow": "正在連接…",
       "continueTo": "Continue to {{source}}",
-      "waitingForAuth": "Waiting for auth…"
+      "waitingForAuth": "Waiting for auth…",
+      "preparingComputer": "Preparing your agent's computer…"
     },
     "review": {
       "title": "準備開始...",
@@ -11391,7 +11393,10 @@
     "checkFailed": "Check failed",
     "skippedChecks": "Skipped checks",
     "ranChecks": "Ran checks",
-    "switchedModels": "Switched models"
+    "switchedModels": "Switched models",
+    "checkNotRun": "Check not run",
+    "checkNotRunNamed": "Check not run: {{check}}",
+    "checkNotRunWithReason": "{{label}} — {{reason}}"
   },
   "taskChatThread": {
     "afterFinalResponse": "（已在返回最終回復后）",
@@ -14860,7 +14865,9 @@
     "startSignIn": "Start sign in",
     "connecting": "Connecting",
     "signInToSource": "Sign in to {{source}}",
-    "connect": "Connect"
+    "connect": "Connect",
+    "waitingForCode": "Waiting for code…",
+    "waiting": "Waiting…"
   },
   "projectAccess": {
     "thisAgent": "此 Agent",

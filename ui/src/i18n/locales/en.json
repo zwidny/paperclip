@@ -129,7 +129,8 @@
     "company": {
       "title": "What is the name of your organization?",
       "nameLabel": "Name",
-      "namePlaceholder": "e.g. Northwind Labs"
+      "namePlaceholder": "e.g. Acme Co., Marketing department, Bob's team",
+      "nameHint": "You can always change this later"
     },
     "agent": {
       "title": "Create your first agent",
@@ -198,13 +199,14 @@
       "signInTo": "Sign in to {{source}}",
       "creating": "Creating...",
       "launching": "Launching...",
-      "connecting": "Connecting",
+      "connecting": "Connecting…",
       "testing": "Testing…",
       "creatingAgent": "Creating your agent…",
       "testingConnection": "Testing connection…",
       "connectingNow": "Connecting…",
       "continueTo": "Continue to {{source}}",
-      "waitingForAuth": "Waiting for auth…"
+      "waitingForAuth": "Waiting for auth…",
+      "preparingComputer": "Preparing your agent's computer…"
     },
     "review": {
       "title": "Let's get started...",
@@ -899,7 +901,7 @@
     "adapter": "Adapter",
     "environment": "Environment",
     "saveAndExit": "Save & exit",
-    "preparing": "Preparing your agent computer…",
+    "preparing": "Preparing your agent's computer…",
     "retryPreparation": "Retry preparation",
     "selectOrganization": "Select an organization to create an agent.",
     "loadingAgent": "Loading your agent…",
@@ -11391,7 +11393,10 @@
     "checkFailed": "Check failed",
     "skippedChecks": "Skipped checks",
     "ranChecks": "Ran checks",
-    "switchedModels": "Switched models"
+    "switchedModels": "Switched models",
+    "checkNotRun": "Check not run",
+    "checkNotRunNamed": "Check not run: {{check}}",
+    "checkNotRunWithReason": "{{label}} — {{reason}}"
   },
   "taskChatThread": {
     "afterFinalResponse": " after returning a final response",
@@ -14860,7 +14865,9 @@
     "startSignIn": "Start sign in",
     "connecting": "Connecting",
     "signInToSource": "Sign in to {{source}}",
-    "connect": "Connect"
+    "connect": "Connect",
+    "waitingForCode": "Waiting for code…",
+    "waiting": "Waiting…"
   },
   "projectAccess": {
     "thisAgent": "This agent",

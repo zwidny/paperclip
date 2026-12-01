@@ -1,5 +1,5 @@
 import { i18n, useBrandName, useTranslation } from "../i18n";
-import { environmentSupportsLoginPty } from "@paperclipai/shared";
+import { environmentLoginRequiresAgent, environmentSupportsLoginPty } from "@paperclipai/shared";
 import { matchesAdapterLoginTarget, useAdapterLoginCancellation } from "./useAdapterLoginCancellation";
 import { ACCOUNT_BOUND_MODEL_DISCOVERY_QUERY_OPTIONS, antigravityModelGroup, isAccountBoundAcpxAgent } from "@/lib/native-model-catalog";
 import { useConnectionModels } from "./ai-connections/useConnectionModels";
@@ -1516,15 +1516,15 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   // effective environment provider. The form reads the adapter login capability,
   // not the adapter name: every adapter login gates on this provider capability.
   const providerSupportsLoginPty = environmentSupportsLoginPty(effectiveLoginEnvironment, environmentCapabilities, isRunnerHarness ? harnessType : adapterType);
-  const loginNeedsPty = adapterCaps.login != null;
+  const loginRequiresAgent = environmentLoginRequiresAgent(effectiveLoginEnvironment);
   const showAdapterLogin =
     (isCreate || !currentAiConnection) &&
     adapterSupportsSandboxLogin &&
-    (effectiveLoginEnvironment?.driver === "sandbox" || (effectiveLoginEnvironment?.driver === "plugin" && !isCreate)) &&
+    !(isCreate && loginRequiresAgent) &&
     Boolean(effectiveLoginEnvironmentId) &&
     Boolean(selectedCompanyId) &&
     Boolean(authMissingCheck) &&
-    (!loginNeedsPty || providerSupportsLoginPty);
+    providerSupportsLoginPty;
   const runEnvironmentTest = useCallback(async () => {
     if (!selectedCompanyId) {
       throw new Error(t("config.errors.selectOrganizationTest", { defaultValue: "Select an organization to test adapter environment" }));
@@ -2196,8 +2196,8 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
 
           {showInlineAdapterTestEnvironmentFeedback && showAdapterLogin && (
             <AdapterLoginPanel
-              requiresAgent={effectiveLoginEnvironment?.driver === "plugin"}
-              agentId={!isCreate && effectiveLoginEnvironment?.driver === "plugin" ? props.agent.id : undefined}
+              requiresAgent={loginRequiresAgent}
+              agentId={!isCreate && loginRequiresAgent ? props.agent.id : undefined}
               key={`${adapterType}:${effectiveLoginEnvironmentId}`}
               companyId={selectedCompanyId!}
               adapterType={isRunnerHarness ? harnessType : adapterType}
@@ -3051,6 +3051,22 @@ function DisplayedCodeLoginPanel({
   const session = statusQuery.data ?? startLogin.data ?? null;
   const status = session?.status ?? null;
   const prompt = latchedPrompt;
+  const [expiredCodeSession, setExpiredCodeSession] = useState<string | null>(null);
+  const codeDeadline = statusQuery.data?.expiresAt ??
+    (startLogin.data?.sessionId === sessionId ? startLogin.data?.expiresAt : null) ??
+    (activeSessionQuery.data?.sessionId === sessionId ? activeSessionQuery.data?.expiresAt : null);
+  const sessionEnded = status === "failed" || status === "cancelled" ||
+    (statusQuery.error instanceof ApiError && statusQuery.error.status === 404);
+  useEffect(() => {
+    if (chrome !== "onboarding" || !loginActive || !prompt || !sessionId || !codeDeadline ||
+        retrying || !sessionEnded) return;
+    const remaining = Date.parse(codeDeadline) - Date.now();
+    if (!Number.isFinite(remaining)) return;
+    const timer = setTimeout(() => setExpiredCodeSession(sessionId), Math.max(0, remaining));
+    return () => clearTimeout(timer);
+  }, [chrome, loginActive, prompt, sessionId, codeDeadline, retrying, sessionEnded]);
+  const codeExpired = Boolean(sessionId && expiredCodeSession === sessionId && status !== "authenticated");
+
   const isTerminal = status ? ADAPTER_LOGIN_TERMINAL_STATUSES.has(status) : false;
   const isActive = loginActive && Boolean(sessionId) && !isTerminal && !retrying;
   // A saving bind also blocks a new Sign in: the bind is an agent-update save,
@@ -3204,7 +3220,7 @@ function DisplayedCodeLoginPanel({
     onPromptReadyRef.current?.(loginActive ? prompt?.url ?? null : null);
   }, [loginActive, prompt]);
 
-  const failed = Boolean(isTerminal && status !== "authenticated") || statusQuery.isError;
+  const failed = codeExpired || Boolean(isTerminal && status !== "authenticated") || statusQuery.isError;
   const retryingRef = useRef(false);
   const retryLogin = useMutation({
     mutationFn: async () => {
@@ -3262,7 +3278,7 @@ function DisplayedCodeLoginPanel({
 
   if (chrome === "onboarding") {
     const failure = !retryLogin.isPending && (startError || failed)
-      ? status === "timed_out" ? "expired" : "failed"
+      ? codeExpired || status === "timed_out" ? "expired" : "failed"
       : undefined;
     return (
       <ProviderSubscriptionCard

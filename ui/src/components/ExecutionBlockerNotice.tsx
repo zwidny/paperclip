@@ -37,10 +37,11 @@ const blockerAction: Record<string, string> = {
 import { i18n, useTranslation } from "../i18n";
 
 /** One ordinary interruption surface. Technical records remain in diagnostics. */
-export function ExecutionBlockerNotice({ presentation, canRetry, onRetry, optimistic, takingLonger, error, className, issueId, companyId, agentName, projectName, blockers }: {
+export function ExecutionBlockerNotice({ presentation, canRetry, onRetry, optimistic, takingLonger, error, className, issueId, companyId, agentName, projectName, blockers, hideQuestionReminder }: {
   presentation: TaskInterruptionPresentation | null | undefined;
   companyId?: string;
   blockers?: IssueRelationIssueSummary[];
+  hideQuestionReminder?: boolean;
   canRetry: boolean;
   onRetry: () => void;
   optimistic?: boolean;
@@ -62,11 +63,13 @@ export function ExecutionBlockerNotice({ presentation, canRetry, onRetry, optimi
     && ["working", "retry_scheduled"].includes(presentation.state) ? recoveryStepText[presentation.recoveryStep] : null;
   const seconds = Math.max(0, Math.ceil((Date.parse(presentation?.nextRetryAt ?? "") - Date.now()) / 1000));
   const retryIn = t("executionBlocker.tryingAgain", { when: seconds > 60 ? `${Math.ceil(seconds / 60)}m` : `${seconds}s`, defaultValue: "Trying again in {{when}}…" });
-  if (!optimistic && presentation?.state === "waiting_for_user" && presentation.userAction === "question")
+  if (!optimistic && presentation?.state === "waiting_for_user" && presentation.userAction === "question") {
+    if (hideQuestionReminder && !(canRetry && presentation.canRetry)) return null;
     return <div role="status" data-testid="task-execution-waiting" className={cn("flex items-center justify-between gap-2 text-sm text-muted-foreground", className)}>
-      <span>{t("executionBlocker.respondToQuestion", { defaultValue: "Respond to the pending question to continue." })}</span>
+      {!hideQuestionReminder && <span>{t("executionBlocker.respondToQuestion", { defaultValue: "Respond to the pending question to continue." })}</span>}
       {canRetry && presentation.canRetry && <Button variant="outline" size="sm" onClick={onRetry} data-testid="task-execution-retry">{t("common.retry", { defaultValue: "Retry" })}</Button>}
     </div>;
+  }
   if (!optimistic && !presentation?.retryWait && presentation?.providerFailure && ["failed", "retry_scheduled", "waiting_for_user"].includes(presentation.state)) {
     // Saved-work recovery is what the task waits for, so name it over the
     // generic automatic-retry line while keeping the provider explanation.

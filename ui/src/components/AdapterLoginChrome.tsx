@@ -465,6 +465,7 @@ export function OnboardingCardField({
   );
 }
 
+export const OnboardingSignInRetry = createContext<(() => void) | null>(null);
 export const OnboardingSignInMark = createContext<ReactNode>(null);
 
 /** Shared authentication presentation. Hosts retain their existing session lifecycle. */
@@ -472,6 +473,7 @@ export function ProviderSubscriptionCard({
   providerName,
   authorizationUrl,
   onOpenAuthorization,
+  authorizationOpened = false,
   mode,
   loading,
   failure,
@@ -482,6 +484,7 @@ export function ProviderSubscriptionCard({
   providerName: string;
   authorizationUrl?: string;
   onOpenAuthorization?: () => void;
+  authorizationOpened?: boolean;
   failure?: "expired" | "failed";
   failureMessage?: string;
   onRetry?: () => void;
@@ -491,7 +494,28 @@ export function ProviderSubscriptionCard({
 }) {
   const { t } = useTranslation();
   const mark = useContext(OnboardingSignInMark);
-  if (mark && !failure && (mode === "submitted_code" || mode === "displayed_code")) {
+  const retry = useContext(OnboardingSignInRetry) ?? onRetry;
+  const [openedUrl, setOpenedUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (loading || failure) setOpenedUrl(null);
+  }, [loading, failure]);
+  if (mark && failure) {
+    return (
+      <OnboardingLoginCard revealTogether instruction={<span role="alert" className="grid gap-1">
+        <span>{failureMessage ?? (failure === "expired" ? "This sign-in expired. Retry signing in to get a new code." : "Sign-in didn’t finish. Try signing in again.")}</span>
+        <span>Your setup is saved.</span>
+      </span>}>
+        <div className="flex min-h-(--sz-44px) items-center gap-3">
+          {retry && <Button type="button" className="gap-1 rounded-full py-0 pl-3 pr-6" onClick={retry}>
+            <span className="size-(--sz-30px) shrink-0">{mark}</span>Retry sign in
+          </Button>}
+          {children}
+        </div>
+      </OnboardingLoginCard>
+    );
+  }
+  if (mark && (mode === "submitted_code" || mode === "displayed_code")) {
+    const waiting = authorizationOpened || Boolean(openedUrl && openedUrl === authorizationUrl);
     return (
       <OnboardingLoginCard revealTogether loading={loading} instruction={
         <span className="grid gap-1">
@@ -504,16 +528,21 @@ export function ProviderSubscriptionCard({
         </span>
       }>
         <div className="flex flex-wrap items-center gap-3">
-          <Button asChild className="gap-1 rounded-full py-0 pl-3 pr-6">
-            <a href={authorizationUrl} target="_blank" rel="noopener noreferrer" onClick={event => {
-              if (onOpenAuthorization) {
-                event.preventDefault();
-                onOpenAuthorization();
-              }
-            }}>
-              <span className="size-(--sz-30px) shrink-0">{mark}</span>{t("adapterLogin.signIn", { defaultValue: "Sign in" })}
-            </a>
-          </Button>
+          {waiting ? (
+            <Button type="button" disabled className="rounded-full px-5">
+              <Loader2 className="size-4 motion-safe:animate-spin" />
+              {mode === "submitted_code"
+                ? t("adapterLogin.waitingForCode", { defaultValue: "Waiting for code…" })
+                : t("adapterLogin.waiting", { defaultValue: "Waiting…" })}
+            </Button>
+          ) : <Button type="button" disabled={!authorizationUrl} className="gap-1 rounded-full py-0 pl-3 pr-6" onClick={() => {
+            if (!authorizationUrl) return;
+            setOpenedUrl(authorizationUrl);
+            if (onOpenAuthorization) onOpenAuthorization();
+            else window.open(authorizationUrl, "_blank", "noopener,noreferrer");
+          }}>
+            <span className="size-(--sz-30px) shrink-0">{mark}</span>{t("adapterLogin.signIn", { defaultValue: "Sign in" })}
+          </Button>}
           <div className="min-h-(--sz-44px) min-w-0 flex-1 basis-44">{children}</div>
         </div>
       </OnboardingLoginCard>
@@ -691,7 +720,9 @@ export function useLocalLoginPrimaryAction({
 }
 
 /** Shared instructions for local subscription setup in every authentication host. */
-export function LocalProviderLoginInstructions({ adapterType, login, hostedRedirect = false, primaryHandlesRetry = false, onSubmittingChange }: {
+export function LocalProviderLoginInstructions({ adapterType, login, hostedRedirect = false, primaryHandlesRetry = false, onSubmittingChange, authorizationOpened, onOpenAuthorization }: {
+  authorizationOpened?: boolean;
+  onOpenAuthorization?: (url: string) => void;
   adapterType: string;
   hostedRedirect?: boolean | "optional";
   /** Omit the inline retry link when an error/expiry is already surfaced on the primary footer CTA. */
@@ -764,16 +795,31 @@ export function LocalProviderLoginInstructions({ adapterType, login, hostedRedir
   const safeAuthorizationUrl = isHttpAuthorizationUrl(login?.authorizationUrl) ? login.authorizationUrl : null;
   const awaitingBrowserSignIn = browserLogin && !ready && !login?.authorizationUrl && !needsRetry;
   const showInlineRetry = Boolean(login && !login.preparing && !ready && !awaitingBrowserSignIn && (isolated || login.error) && !(primaryHandlesRetry && needsRetry));
+  if (onboardingSignIn && login && needsRetry && !ready) {
+    return <ProviderSubscriptionCard providerName={connectSourceName(adapterType)}
+      mode={adapterType === "claude_local" ? "submitted_code" : "displayed_code"}
+      failure={login.status === "expired" ? "expired" : "failed"}
+      failureMessage={login.status === "expired" ? undefined : login.error ?? undefined}
+      onRetry={login.retry}>{null}</ProviderSubscriptionCard>;
+  }
   return <div className="min-w-0 max-w-full space-y-3 text-sm text-muted-foreground">
     {ready ? <>
       <p role="status" className={cn("flex items-center gap-2 text-foreground", ANALYTICS_MASK_CLASS)}><Check className="size-4 shrink-0 text-(--status-task-icon-done)" />{login?.accountLabel ?? provider} is signed in. Click Connect to use this account.</p>
       {!showCommand && <button type="button" className="underline underline-offset-4" onClick={() => browserLogin ? login?.retry() : setShowCommand(true)}>{t("adapterLogin.useDifferentAccount", { defaultValue: "Use a different account" })}</button>}
     </> : !browserLogin && <p>{isolated ? t("adapterLogin.isolatedSignIn", { defaultValue: `Sign in to ${provider} for this connection on the machine running {{brand}}. Your existing terminal login stays separate.`, provider }) : t("adapterLogin.localAccount", { defaultValue: `Connect uses your local ${provider} account on the machine running {{brand}}.`, provider })}</p>}
-    {awaitingBrowserSignIn && <p role="status">{t("adapterLogin.preparingBrowserSignIn", { defaultValue: "Preparing browser sign-in…" })}</p>}
-    {(submitting || codeSubmitted) && !ready && !needsRetry && <p role="status">{t("adapterLogin.finishingSignIn", { defaultValue: "Finishing sign-in…" })}</p>}
+    {awaitingBrowserSignIn && <p role="status" className={cn("flex items-center gap-2", onboardingSignIn && "justify-center")}>
+      <Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+      {t("adapterLogin.preparingBrowserSignIn", { defaultValue: "Preparing browser sign-in…" })}
+    </p>}
+    {(submitting || codeSubmitted) && !ready && !needsRetry && <p role="status" className="flex items-center gap-2">
+      <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin" />
+      {t("adapterLogin.finishingSignIn", { defaultValue: "Finishing sign-in…" })}
+    </p>}
     {browserLogin && !ready && !submitting && !codeSubmitted && !needsRetry && safeAuthorizationUrl && <ProviderSubscriptionCard
       providerName={connectSourceName(adapterType)}
       authorizationUrl={safeAuthorizationUrl}
+      authorizationOpened={authorizationOpened}
+      onOpenAuthorization={onOpenAuthorization && (() => onOpenAuthorization(safeAuthorizationUrl))}
       mode={hostedGoogleRedirect && !optionalHostedGoogleRedirect ? "hosted_redirect" : adapterType === "antigravity_runtime" ? "browser_redirect" : adapterType === "claude_local" ? "submitted_code" : "displayed_code"}
     >
       {adapterType === "claude_local" ? <div className="flex flex-col gap-2">

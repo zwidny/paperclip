@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { t } from ".";
 import en from "./locales/en.json";
+import zhCN from "./locales/zh-CN.json";
 import { loadAllLocaleMessages } from "./locales";
 import { validateLocaleMessages } from "./locale-validation";
+
+// The full sweep parses and walks all 40 locale files (~20k strings each, and
+// 38 of them are verbatim English copies). That walk costs ~7s locally and the
+// only result it can produce beyond the zh-CN check below is a key or safety
+// drift in an untranslated locale, which CI covers. Run it locally with
+// PAPERCLIP_FULL_LOCALE_CHECK=1.
+const fullLocaleSweep =
+  process.env.CI === "true" || process.env.CI === "1" || process.env.PAPERCLIP_FULL_LOCALE_CHECK === "1";
 
 describe("locale validation", () => {
   it("resolves English messages with key and default fallbacks", () => {
@@ -11,13 +20,19 @@ describe("locale validation", () => {
     expect(t("app.missing")).toBe("app.missing");
   });
 
-  it("accepts registered locale files", async () => {
+  it.skipIf(!fullLocaleSweep)("accepts registered locale files", async () => {
     const localeMessages = await loadAllLocaleMessages();
     expect(Object.keys(localeMessages)).toContain("en");
     for (const [locale, messages] of Object.entries(localeMessages)) {
       expect(validateLocaleMessages(messages), locale).toEqual([]);
     }
   }, 120_000);
+
+  // Always on: zh-CN is the only locale we actually translate, so it is the one
+  // whose wording can drift from English. Costs ~0.2s.
+  it("accepts the maintained zh-CN locale", () => {
+    expect(validateLocaleMessages(zhCN)).toEqual([]);
+  });
 
   it("rejects missing and extra nested keys", () => {
     expect(

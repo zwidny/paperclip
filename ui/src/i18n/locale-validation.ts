@@ -47,6 +47,12 @@ function hasBlockedData(value: string, englishValue: string) {
 }
 
 function validateString(path: string[], candidateValue: string, englishValue: string, errors: string[]) {
+  // Untranslated locales carry the English string verbatim. Every check below
+  // compares the candidate against the English reference (placeholders, blocked
+  // payloads, length), so an identical value can never fail any of them. This
+  // short-circuit is what keeps the full 40-locale sweep cheap: without it the
+  // same English string is scanned 40 times.
+  if (candidateValue === englishValue) return;
   const candidatePlaceholders = interpolationPlaceholders(candidateValue);
   const englishPlaceholders = interpolationPlaceholders(englishValue);
   if (candidatePlaceholders.join("\u0000") !== englishPlaceholders.join("\u0000")) {
@@ -90,8 +96,12 @@ function validateNode(path: string[], candidate: unknown, englishReference: unkn
 
   const englishKeys = Object.keys(englishReference).sort();
   const candidateKeys = Object.keys(candidate).sort();
-  const missingKeys = englishKeys.filter((key) => !candidateKeys.includes(key));
-  const extraKeys = candidateKeys.filter((key) => !englishKeys.includes(key));
+  // Sets, not Array.includes: the 40-locale sweep walks every key of every
+  // file, and includes() made each level quadratic in the number of keys.
+  const englishKeySet = new Set(englishKeys);
+  const candidateKeySet = new Set(candidateKeys);
+  const missingKeys = englishKeys.filter((key) => !candidateKeySet.has(key));
+  const extraKeys = candidateKeys.filter((key) => !englishKeySet.has(key));
 
   for (const key of missingKeys) {
     errors.push(`${formatPath([...path, key])} is missing`);

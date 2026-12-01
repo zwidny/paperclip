@@ -2,6 +2,14 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// Each case resets the module registry and re-imports the (real)
+// `@sentry/browser` SDK, so a case that waits on that dynamic import can exceed
+// the 5s default when the suite runs at full parallelism. That timeout also
+// interrupted cases mid-flight and let their module-level mock state bleed into
+// the next case. 20s keeps the wait well inside the limit while a genuinely
+// hung case still fails.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
+
 /**
  * Tests for the browser Sentry gate. Unlike the server gate,
  * `@sentry/browser` is a real development dependency of this package (see

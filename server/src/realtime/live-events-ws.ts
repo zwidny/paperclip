@@ -55,7 +55,7 @@ import { authorizationService, type AuthorizationActor } from "../services/autho
 import { getHeartbeatRunReadDecisions } from "../services/heartbeat-run-privacy.js";
 import { canActorReadCase } from "../services/case-access.js";
 
-interface UpgradeContext {
+export interface UpgradeContext {
   actor: AuthorizationActor;
   apiKeyId?: string;
   companyId: string;
@@ -79,18 +79,18 @@ function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function isWritableUpgradeSocket(socket: Duplex) {
+export function isWritableUpgradeSocket(socket: Duplex) {
   const maybeWritableState = socket as Duplex & { writable?: boolean; writableEnded?: boolean; writableDestroyed?: boolean };
   return !socket.destroyed && maybeWritableState.writable !== false && !maybeWritableState.writableEnded && !maybeWritableState.writableDestroyed;
 }
 
-function closeUpgradeSocket(socket: Duplex) {
+export function closeUpgradeSocket(socket: Duplex) {
   if (!socket.destroyed) {
     socket.destroy();
   }
 }
 
-function rejectUpgrade(socket: Duplex, statusLine: string, message: string) {
+export function rejectUpgrade(socket: Duplex, statusLine: string, message: string) {
   const safe = message.replace(/[\r\n]+/g, " ").trim();
   if (!isWritableUpgradeSocket(socket)) {
     closeUpgradeSocket(socket);
@@ -138,7 +138,7 @@ function headersFromIncomingMessage(req: IncomingMessage): Headers {
   return headers;
 }
 
-async function authorizeUpgrade(
+export async function authorizeUpgrade(
   db: Db,
   req: IncomingMessage,
   companyId: string,

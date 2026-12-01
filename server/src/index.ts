@@ -110,7 +110,7 @@ import { acknowledgeNativeStartupCleanup } from "./services/native-runtime/nativ
 import { executionControlSchedule, registerExecutionControlWork } from "./services/execution-control-work.js";
 import { connectionIntentDeliveryService } from "./services/connection-intent-delivery.js";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import type { Server, RequestListener } from "node:http";
+import type { Server, RequestListener, IncomingMessage } from "node:http";
 import { createPaperclipHttpServer } from "./http/server.js";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -161,6 +161,7 @@ import {
 import { getOperatorSettingDefaults } from "./services/setting-defaults.js";
 import { setupEnvironmentCustomImageTerminalWebSocketServer } from "./realtime/environment-custom-image-terminal-ws.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
+import { setupVoiceRealtimeWebSocketServer } from "./realtime/voice-realtime-ws.js";
 import { cloudActorHeaderSourceFromHeaders, resolveCloudTenantActor } from "./middleware/auth.js";
 import {
   feedbackService,
@@ -1095,24 +1096,37 @@ async function startServerWithDatabaseTeardown(
   setupEnvironmentCustomImageTerminalWebSocketServer(server, db as any, {
     pluginWorkerManager,
   });
+  // Cloud-proxied browsers carry trusted x-paperclip-cloud-* headers instead
+  // of a local Better Auth session; without this lane every websocket upgrade
+  // behind the Cloud front door 403s forever. The resolver is self-gating: it
+  // returns null unless PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN is configured and
+  // the request presents the matching trust token, so self-hosted deployments
+  // never take this path.
+  const resolveCloudUpgradeActor = async (req: IncomingMessage) => {
+    const actor = await resolveCloudTenantActor(
+      db as any,
+      cloudActorHeaderSourceFromHeaders(req.headers),
+    );
+    if (!actor?.userId || !actor.companyIds) return null;
+    return { userId: actor.userId, companyIds: actor.companyIds };
+  };
+  // Mount voice before live-events: live-events destroys upgrades whose path
+  // it does not own, so the voice listener must claim its path first.
+  if (config.voiceRealtimeEnabled) {
+    setupVoiceRealtimeWebSocketServer(server, db as any, {
+      deploymentMode: config.deploymentMode,
+      resolveSessionFromHeaders,
+      resolveCloudActor: resolveCloudUpgradeActor,
+      sophonUrl: config.sophonRealtimeUrl,
+      sophonModel: config.sophonRealtimeModel,
+      voice: config.voiceRealtimeVoice,
+    });
+  }
   const liveEventsWebSocketServer = setupLiveEventsWebSocketServer(server, db as any, {
     deploymentMode: config.deploymentMode,
     subscribeInvalidation: deploymentHints?.subscribeCompany,
     resolveSessionFromHeaders,
-    // Cloud-proxied browsers carry trusted x-paperclip-cloud-* headers instead
-    // of a local Better Auth session; without this lane every live-events
-    // upgrade behind the Cloud front door 403s forever. The resolver is
-    // self-gating: it returns null unless PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN
-    // is configured and the request presents the matching trust token, so
-    // self-hosted deployments never take this path.
-    resolveCloudActor: async (req) => {
-      const actor = await resolveCloudTenantActor(
-        db as any,
-        cloudActorHeaderSourceFromHeaders(req.headers),
-      );
-      if (!actor?.userId || !actor.companyIds) return null;
-      return { userId: actor.userId, companyIds: actor.companyIds };
-    },
+    resolveCloudActor: resolveCloudUpgradeActor,
   });
 
   setStartupRecoveryPhase("recovering");

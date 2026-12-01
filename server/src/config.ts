@@ -33,6 +33,11 @@ import {
   resolveHomeAwarePath,
 } from "./home-paths.js";
 import { loadStorageConfig, type StorageConfig } from "./storage/config.js";
+import {
+  DEFAULT_SOPHON_REALTIME_MODEL,
+  DEFAULT_SOPHON_REALTIME_URL,
+  DEFAULT_VOICE_REALTIME_VOICE,
+} from "./services/voice/sophon-protocol.js";
 
 if (!isCloudManagedInstance()) {
   const PAPERCLIP_ENV_FILE_PATH = resolvePaperclipEnvPath();
@@ -123,6 +128,10 @@ export interface Config extends StorageConfig {
   telemetryEnabled: boolean;
   announcementsEnabled: boolean;
   announcementsFeedUrl: string;
+  voiceRealtimeEnabled: boolean;
+  sophonRealtimeUrl: string;
+  sophonRealtimeModel: string;
+  voiceRealtimeVoice: string;
 }
 
 let tailscaleAddressForProcess: { address: string | undefined } | undefined;
@@ -445,6 +454,15 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
     telemetryEnabled: fileConfig?.telemetry?.enabled ?? true,
     announcementsEnabled: process.env.PAPERCLIP_ANNOUNCEMENTS_ENABLED !== "false",
     announcementsFeedUrl: process.env.PAPERCLIP_ANNOUNCEMENTS_FEED_URL?.trim() || "https://pages.paperclip.ing/announcements/v1/current.json",
+    voiceRealtimeEnabled: ["1", "true", "yes"].includes(
+      (process.env.PAPERCLIP_VOICE_REALTIME_ENABLED ?? "0").trim().toLowerCase(),
+    ),
+    sophonRealtimeUrl:
+      process.env.PAPERCLIP_SOPHON_REALTIME_URL?.trim() || DEFAULT_SOPHON_REALTIME_URL,
+    sophonRealtimeModel:
+      process.env.PAPERCLIP_SOPHON_REALTIME_MODEL?.trim() || DEFAULT_SOPHON_REALTIME_MODEL,
+    voiceRealtimeVoice:
+      process.env.PAPERCLIP_VOICE_REALTIME_VOICE?.trim() || DEFAULT_VOICE_REALTIME_VOICE,
   };
 }
 

@@ -468,6 +468,121 @@ function installDefaultLoginMocks() {
   mockAgentsApi.cancelAdapterAuthLogin.mockImplementation(async () => ({}));
 }
 
+// --- Opening on a step ------------------------------------------------------
+//
+// Most of this suite is about what *one* step does, not about how a customer
+// reached it. Clicking through step 1, the agent name and the company create
+// for every one of those cases would re-test the walk hundreds of times — it
+// has its own cases below — so a case that is about the adapter step opens the
+// wizard *on* the adapter step, from the same restored draft a reload carries.
+// The walk itself stays covered by `step 1 leads straight to the agent` and by
+// the restore-gate cases, which are about it directly.
+
+type WizardCompany = { id: string; name: string; issuePrefix: string };
+
+/** The company a restored draft talks about, when a case needs one by id. */
+const HARNESS_COMPANY: WizardCompany = { id: "company-new", name: "Initech", issuePrefix: "INI" };
+
+interface OpenWizardAtOptions {
+  /**
+   * The settled list the ownership gate sees. Defaults to the one company the
+   * draft names — restoring a draft for a company the account does not own is
+   * the restore-gate's subject, not this harness's.
+   */
+  companies?: WizardCompany[];
+  companiesLoading?: boolean;
+  staleTime?: number;
+  pathname?: string;
+  /** Open through the dialog at this `initialStep` rather than resuming. */
+  dialogStep?: number;
+  dialogCompanyId?: string;
+  dialogOpen?: boolean;
+  strict?: boolean;
+  /** React flushes to settle the mount. Steps with chained queries need more. */
+  flushes?: number;
+}
+
+/**
+ * Open the wizard on `step`, restored from a draft the way a reload would.
+ *
+ * `overrides` are the draft fields a run on that step actually carries — the
+ * agent name on the adapter step, the hired agent on review. Everything the
+ * step has not asked yet stays at its default, exactly as it would on a real
+ * reload, so a case cannot pass by having been handed an answer.
+ */
+async function openWizardAt(
+  step: number,
+  overrides: Record<string, unknown> = {},
+  options: OpenWizardAtOptions = {},
+) {
+  const draft: Record<string, unknown> = { step, companyName: "Initech", ...overrides };
+  const named = draft.createdCompanyId;
+  const companies = options.companies
+    ?? (typeof named === "string"
+      ? [{ id: named, name: String(draft.companyName), issuePrefix: "CO" }]
+      : []);
+  window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(draft));
+  mockRouterState.pathname = options.pathname ?? "/";
+  mockDialog.onboardingOpen = options.dialogOpen ?? true;
+  mockDialog.onboardingOptions = options.dialogStep === undefined
+    ? {}
+    : { initialStep: options.dialogStep, companyId: options.dialogCompanyId ?? (typeof named === "string" ? named : undefined) };
+  mockCompany.companies = companies;
+  mockCompany.loading = options.companiesLoading ?? false;
+  mockCompany.error = null;
+  mockCompaniesApi.list.mockResolvedValue(companies);
+
+  const handles = render(options.staleTime ?? 0);
+  if (options.strict) {
+    await act(async () => handles.root.render(
+      <QueryClientProvider client={handles.queryClient}><StrictMode><OnboardingWizard /></StrictMode></QueryClientProvider>,
+    ));
+  } else {
+    await renderWizardView(handles.root, handles.queryClient);
+  }
+  for (let tick = 0; tick < (options.flushes ?? 5); tick++) await flushReact();
+  return { ...handles, draft };
+}
+
+/** Open on the agent-name step, organization already created. */
+async function openAtAgentStep(
+  overrides: Record<string, unknown> = {},
+  options: OpenWizardAtOptions = {},
+) {
+  return openWizardAt(3, { createdCompanyId: "company-new", ...overrides }, {
+    companies: [HARNESS_COMPANY],
+    ...options,
+  });
+}
+
+/** Open on the connect step — the one that picks a source and signs in. */
+async function openAtAdapterStep(
+  overrides: Record<string, unknown> = {},
+  options: OpenWizardAtOptions = {},
+) {
+  const handles = await openWizardAt(4, { agentName: "Ada", ...overrides }, options);
+  expect(document.body.textContent).toContain("Connect a model");
+  return handles;
+}
+
+/** Open on review, with a hired agent to show. */
+async function openAtReviewStep(
+  overrides: Record<string, unknown> = {},
+  options: OpenWizardAtOptions = {},
+) {
+  return openWizardAt(5, {
+    createdCompanyId: "company-new",
+    createdCompanyPrefix: "INI",
+    createdAgentId: "saved-agent",
+    agentName: "Ada",
+    adapterType: "codex_local",
+    runner: "auto",
+    model: "gpt-5.6-sol",
+    credentialMode: "api",
+    ...overrides,
+  }, { companies: [HARNESS_COMPANY], ...options });
+}
+
 describe("OnboardingWizard restore-gate (stale localStorage across accounts)", () => {
   beforeEach(() => {
     managedApi.list.mockReset().mockResolvedValue({ currentUserId: "user-1", connections: [] });
@@ -588,12 +703,12 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         { type: "paperclip_runner" }, { type: "copilot_runtime", recommended: true },
         { type: "gemini_local", recommended: true }, { type: "opencode_local" },
       ];
-      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify({
-        step: 4, createdCompanyId: "c1", agentName: "Ada", ...savedOverrides,
-      }));
-      const { root, queryClient } = render();
-      await renderWizardView(root, queryClient);
-      await flushReact();
+      // The provider row is on the Connect step; the draft names the company
+      // this run is enrolling into and the agent it has already named.
+      const { root } = await openAtAdapterStep(
+        { agentName: "Ada", createdCompanyId: "c1", ...savedOverrides },
+        { companies: mockCompany.companies },
+      );
       return root;
     }
 
@@ -682,11 +797,8 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
     // step with no mission question in between.
 
     async function openStepOne(savedOverrides: Record<string, unknown> = {}) {
-      window.localStorage.setItem(
-        ONBOARDING_STORAGE_KEY,
-        JSON.stringify({ step: 1, companyName: "Initech", ...savedOverrides }),
-      );
-      mockDialog.onboardingOptions = {};
+      // The real first step: no company yet, so nothing to restore beyond the
+      // name the draft carries.
       mockCompany.companies = [];
       mockCompany.loading = false;
       mockCompaniesApi.list.mockResolvedValue([]);
@@ -694,12 +806,12 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       // The model step needs tiles to pick from, and this suite's default
       // registry is empty.
       mockAdapterRegistry.list = [{ type: "claude_local" }, { type: "codex_local" }];
-      const { root, queryClient } = render();
-      const renderTree = () =>
-        renderWizardView(root, queryClient);
-      await renderTree();
-      await flushReact();
-      return { root, renderTree };
+      const { root } = await openWizardAt(
+        1,
+        { companyName: "Initech", ...savedOverrides },
+        { companies: [], flushes: 1 },
+      );
+      return { root };
     }
 
     async function clickByText(match: (text: string) => boolean) {
@@ -798,18 +910,14 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       // one way — with nothing in its state to say the hire happened. The
       // server numbers a repeat name, so without this the walk produced
       // "Ada" and "Ada 2". Same name on the same source is the same agent.
-      mockDialog.onboardingOptions = {};
-      mockCompany.companies = [];
-      mockCompany.loading = false;
-      mockCompaniesApi.list.mockResolvedValue([]);
-      mockCompaniesApi.create.mockResolvedValue({ id: "company-new", issuePrefix: "INI" });
+      //
+      // Which is why this one starts *on* the agent step: the case is the
+      // adopt, and the company it reopens for already exists.
       mockAgentsApi.list.mockResolvedValue([
         { id: "agent-existing", name: "Ada", adapterType: "claude_local" },
       ]);
       mockAdapterRegistry.list = [{ type: "claude_local" }, { type: "codex_local" }];
-      const { root, queryClient } = render();
-      await renderWizardView(root, queryClient);
-      await flushReact();
+      const { root } = await openAtAgentStep({}, { companies: [HARNESS_COMPANY] });
 
       const clickText = async (match: (t: string) => boolean) => {
         const el = [...document.body.querySelectorAll("button")].find((b) =>
@@ -821,24 +929,6 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         await flushReact();
       };
 
-      const nameField = document.body.querySelector(
-        "#onboarding-company-name",
-      ) as HTMLInputElement | null;
-      if (nameField) {
-        await act(async () => {
-          setControlledValue(nameField, "Initech");
-        });
-        await flushReact();
-      } else {
-        const anyName = document.body.querySelector(
-          'input[placeholder="e.g. Northwind Labs"]',
-        ) as HTMLInputElement;
-        await act(async () => {
-          setControlledValue(anyName, "Initech");
-        });
-        await flushReact();
-      }
-      await clickText((t) => t.startsWith("Continue"));
       const agentField = document.body.querySelector(
         "#onboarding-agent-name",
       ) as HTMLInputElement;
@@ -864,12 +954,13 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         checks: [{ code: "claude_hello_probe_failed", level: "error", message: "The runtime test did not finish.",
           detail: "The provider exited with code 1.",
           hint: "Exit code 1. Run `claude --print - --output-format stream-json --verbose` manually in this directory and prompt `Respond with hello` to debug." }] });
-      mockCompaniesApi.create.mockResolvedValue({ id: "company-new", issuePrefix: "INI" });
-      const { root } = await openStepOne();
+      // The row is built from this registry, and the suite's default is empty.
+      mockAdapterRegistry.list = [{ type: "claude_local" }, { type: "codex_local" }];
+      const { root } = await openAtAdapterStep({
+        adapterType: "claude_local",
+        createdCompanyId: "company-new",
+      }, { companies: [HARNESS_COMPANY] });
       try {
-        await clickByText(t => t.startsWith("Continue"));
-        await act(async () => setControlledValue(document.body.querySelector("#onboarding-agent-name") as HTMLInputElement, "Ada"));
-        await flushReact();
         await clickByText(isArcPrimary);
         await pickFirstSource(clickByText);
         await clickByText(isArcPrimary);
@@ -1067,26 +1158,17 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
   });
 
   describe("hire gate: adapter authentication (claude_local, the default onboarding adapter)", () => {
-    /** Drives the wizard to the Connect step, agent name already filled in. */
+    /** Opens on the Connect step, agent name already filled in. */
     async function openConnectStep({ useApiKeys = false } = {}) {
       // The tile row is built from this registry, and the suite's default is
       // empty. That was survivable while the step preselected a source; now that
       // nothing is chosen until a tile is pressed, a step with no tiles is a step
       // that can never advance.
       mockAdapterRegistry.list = [{ type: "claude_local" }, { type: "codex_local" }];
-      mockCompaniesApi.create.mockResolvedValue({ id: "company-new", issuePrefix: "INI" });
-      window.localStorage.setItem(
-        ONBOARDING_STORAGE_KEY,
-        JSON.stringify({ step: 1, companyName: "Initech" }),
-      );
-      mockDialog.onboardingOptions = {};
-      mockCompany.companies = [];
-      mockCompany.loading = false;
-      mockCompaniesApi.list.mockResolvedValue([]);
-
-      const { root, queryClient } = render();
-      await renderWizardView(root, queryClient);
-      await flushReact();
+      const { root } = await openAtAdapterStep({
+        adapterType: "claude_local",
+        createdCompanyId: "company-new",
+      }, { companies: [HARNESS_COMPANY] });
 
       const clickByText = async (match: (text: string) => boolean) => {
         const el = [...document.body.querySelectorAll("button")].find((b) =>
@@ -1097,17 +1179,6 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         });
         await flushReact();
       };
-
-      await clickByText((t) => t.startsWith("Continue"));
-      const agentField = document.body.querySelector(
-        "#onboarding-agent-name",
-      ) as HTMLInputElement;
-      await act(async () => {
-        setControlledValue(agentField, "Ada");
-      });
-      await flushReact();
-      await clickByText((t) => isArcPrimary(t));
-      expect(document.body.textContent).toContain("Connect a model");
 
       // The credential mode is chosen *before* a source, because picking a
       // source starts the sequence and the mode link fades out with the row —
@@ -1562,24 +1633,19 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
     }
 
     async function openSavedReview(pathname: string, runner = "auto", options: { strict?: boolean; companiesLoading?: boolean; dialogStep?: number } = {}) {
-      const draft = savedReview(runner);
-      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(draft));
-      mockRouterState.pathname = pathname;
-      mockDialog.onboardingOpen = options.dialogStep !== undefined;
-      mockDialog.onboardingOptions = options.dialogStep === undefined ? {} : { initialStep: options.dialogStep, companyId: "c1" };
-      const companies = [{ id: "c1", name: "Saved Co", issuePrefix: "SC" },
-        { id: "c2", name: "Other Co", issuePrefix: "OTHER" }];
-      mockCompany.companies = companies;
-      mockCompany.loading = options.companiesLoading ?? false;
-      mockCompaniesApi.list.mockResolvedValue(companies);
-      const handles = render();
-      if (options.strict) {
-        await act(async () => handles.root.render(
-          <QueryClientProvider client={handles.queryClient}><StrictMode><OnboardingWizard /></StrictMode></QueryClientProvider>,
-        ));
-      } else await renderWizardView(handles.root, handles.queryClient);
-      for (let tick = 0; tick < 8; tick++) await flushReact();
-      return { ...handles, draft };
+      // Still the review step, still restored from a draft — this group is about
+      // the route and the gate, so the route stays part of every case.
+      return openAtReviewStep(savedReview(runner), {
+        companies: [{ id: "c1", name: "Saved Co", issuePrefix: "SC" },
+          { id: "c2", name: "Other Co", issuePrefix: "OTHER" }],
+        pathname,
+        dialogOpen: options.dialogStep !== undefined,
+        dialogStep: options.dialogStep,
+        dialogCompanyId: "c1",
+        companiesLoading: options.companiesLoading,
+        strict: options.strict,
+        flushes: 8,
+      });
     }
 
     it.each([
@@ -2319,35 +2385,19 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
       mockAdapterRegistry.list = [{ type: "claude_local" }, { type: "codex_local" }];
     });
 
-    /** Drives the wizard to the Connect step with a company already created. */
+    /** Opens on the Connect step with a company already created. */
     async function openStep4(overrides: Record<string, unknown> = {}, staleTime = 0) {
-      mockCompany.companies = [{ id: "company-new", name: "Initech", issuePrefix: "INI" }];
-      mockCompany.loading = false;
-      mockCompaniesApi.list.mockResolvedValue(mockCompany.companies);
-      window.localStorage.setItem(
-        ONBOARDING_STORAGE_KEY,
-        JSON.stringify({
-          step: 4,
-          companyName: "Initech",
-          agentName: "Ada",
-          createdCompanyId: "company-new",
-          adapterType: "claude_local",
-          ...overrides,
-        }),
-      );
-      mockDialog.onboardingOptions = {};
-
-      const { root, queryClient } = render(staleTime);
-      await renderWizardView(root, queryClient);
       // The login-panel gate chains several dependent queries (environments,
       // instance settings, environment capabilities, then the auth signal
       // itself), each settling on its own render. One flush is not always
       // enough to reach the end of that chain.
-      for (let i = 0; i < 5; i++) await flushReact();
-      expect(document.body.textContent).toContain("Connect a model");
-      // No pick needed here: the draft this helper restores already names an
-      // adapter, which is what a run returning to this step actually carries.
-      return { root, queryClient };
+      return openAtAdapterStep({
+        agentName: "Ada",
+        createdCompanyId: "company-new",
+        createdCompanyPrefix: "INI",
+        adapterType: "claude_local",
+        ...overrides,
+      }, { companies: [HARNESS_COMPANY], staleTime });
     }
 
     it.each((["success", "failed probe", "failed save"] as const).flatMap(outcome => [false, true].map(native => ({ outcome, native }))))("saves the API connection after returning from a completed subscription setup: $outcome, native $native", async ({ outcome, native }) => {
@@ -5376,15 +5426,6 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
           setupAdapterInfo({ type, loaded: true, disabled: false, supportedRunners: ["paperclip", "legacy"], defaultRunner: "legacy" }),
         ),
       );
-      mockCompaniesApi.create.mockResolvedValue({ id: "company-new", issuePrefix: "INI" });
-      window.localStorage.setItem(
-        ONBOARDING_STORAGE_KEY,
-        JSON.stringify({ step: 1, companyName: "Initech" }),
-      );
-      mockDialog.onboardingOptions = {};
-      mockCompany.companies = [];
-      mockCompany.loading = false;
-      mockCompaniesApi.list.mockResolvedValue([]);
       mockSecretsApi.listMyUserSecrets.mockResolvedValue([]);
       mockSecretsApi.createUserSecretDefinition.mockResolvedValue({ id: "def-1" });
       mockSecretsApi.createMyUserSecret.mockResolvedValue({ id: "secret-abc" });
@@ -5392,9 +5433,12 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         (values?: { model?: string }) => ({ model: values?.model }),
       );
 
-      const { root, queryClient } = render();
-      await renderWizardView(root, queryClient);
-      await flushReact();
+      // The compatible source is a choice on the Connect step, and the case is
+      // about what that choice builds — not about naming the organization.
+      const { root } = await openAtAdapterStep({
+        adapterType: "claude_local",
+        createdCompanyId: "company-new",
+      }, { companies: [HARNESS_COMPANY] });
 
       const clickByText = async (match: (text: string) => boolean) => {
         const el = [...document.body.querySelectorAll("button")].find((b) =>
@@ -5405,16 +5449,6 @@ describe("OnboardingWizard restore-gate (stale localStorage across accounts)", (
         });
         await flushReact();
       };
-
-      await clickByText((t) => t.startsWith("Continue"));
-      const agentField = document.body.querySelector(
-        "#onboarding-agent-name",
-      ) as HTMLInputElement;
-      await act(async () => {
-        setControlledValue(agentField, "Ada");
-      });
-      await flushReact();
-      await clickByText((t) => isArcPrimary(t));
 
       // The compatible source, not one of the named providers.
       await clickByText((t) => t.includes("OpenAI compatible"));

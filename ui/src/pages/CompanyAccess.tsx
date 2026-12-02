@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS,
   hidesCompanyPage,
   type Agent,
 } from "@paperclipai/shared";
-import { Shield, ShieldCheck, Trash2, UserPlus } from "lucide-react";
+import { Shield, ShieldCheck, Loader2, Trash2, UserPlus } from "lucide-react";
 import { accessApi, type CompanyMember } from "@/api/access";
 import { agentsApi } from "@/api/agents";
 import { cloudApi } from "@/api/cloud";
@@ -35,10 +35,20 @@ import { useHiddenSettings } from "@/hooks/useHiddenSettings";
 import { useCloudInstance } from "@/hooks/useCloudInstance";
 import { InvitesSection } from "@/components/access/InvitesSection";
 import { describeError } from "@/api/errors";
+import { enrollVoiceSpeaker } from "@/api/voiceSessions";
+import {
+  DEFAULT_MIC_SAMPLE_RATE,
+  createMicrophoneStream,
+  type MicrophoneStream,
+} from "@/lib/pcm-audio";
 import { useBrandName, useTranslation } from "../i18n";
 
 const reassignmentIssueStatuses = "backlog,todo,in_progress,in_review,blocked,failed,timed_out";
 type EditableMemberStatus = "pending" | "active" | "suspended";
+/** Voiceprint enrollment records 5 s (250 frames of 20 ms) through a temporary mic. */
+const ENROLL_SECONDS = 5;
+/** Hard cap from the server contract: 10 s of 20 ms frames. */
+const ENROLL_MAX_FRAMES = 600;
 
 export function CompanyAccess() {
   const { t } = useTranslation();
@@ -485,6 +495,10 @@ export function CompanyAccess() {
                   </select>
                 </label>
               </div>
+              <VoiceEnrollmentSection
+                key={editingMember.id}
+                companyId={selectedCompanyId}
+              />
             </div>
           )}
           <DialogFooter>
@@ -686,6 +700,153 @@ function isAssignableAgent(agent: Agent) {
 
 function isEditableMemberStatus(status: CompanyMember["status"]): status is EditableMemberStatus {
   return status === "pending" || status === "active" || status === "suspended";
+}
+
+type VoiceEnrollState = "idle" | "recording" | "uploading" | "done" | "error";
+
+/**
+ * Voiceprint enrollment for one member. Recording is independent from the
+ * member role/status form: a successful upload is the save. The microphone is
+ * only alive while this section is mounted, so closing the dialog releases it.
+ */
+function VoiceEnrollmentSection({ companyId }: { companyId: string }) {
+  const [state, setState] = useState<VoiceEnrollState>("idle");
+  const [secondsLeft, setSecondsLeft] = useState(ENROLL_SECONDS);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const micRef = useRef<MicrophoneStream | null>(null);
+  const chunksRef = useRef<string[]>([]);
+  const recordingRef = useRef(false);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  const clearTimers = useCallback(() => {
+    if (intervalRef.current) clearInterval(intervalRef.current);
+    if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
+    intervalRef.current = null;
+    stopTimerRef.current = null;
+  }, []);
+
+  const stopMicrophone = useCallback(() => {
+    const mic = micRef.current;
+    micRef.current = null;
+    if (mic) void mic.stop();
+  }, []);
+
+  const finish = useCallback(async () => {
+    if (!recordingRef.current) return;
+    recordingRef.current = false;
+    clearTimers();
+    stopMicrophone();
+    setState("uploading");
+    setSecondsLeft(0);
+    const chunks = chunksRef.current.slice(0, ENROLL_MAX_FRAMES);
+    try {
+      await enrollVoiceSpeaker(companyId, chunks);
+      if (!mountedRef.current) return;
+      setState("done");
+    } catch (failure) {
+      if (!mountedRef.current) return;
+      setErrorMessage(
+        failure instanceof Error && failure.message ? failure.message : "录入失败，请重试",
+      );
+      setState("error");
+    }
+  }, [clearTimers, companyId, stopMicrophone]);
+
+  const start = useCallback(async () => {
+    if (recordingRef.current || state === "uploading") return;
+    chunksRef.current = [];
+    recordingRef.current = true;
+    setErrorMessage(null);
+    setState("recording");
+    setSecondsLeft(ENROLL_SECONDS);
+    clearTimers();
+    intervalRef.current = setInterval(() => {
+      setSecondsLeft((previous) => Math.max(0, previous - 1));
+    }, 1_000);
+    stopTimerRef.current = setTimeout(() => {
+      void finish();
+    }, ENROLL_SECONDS * 1_000);
+    try {
+      const mic = await createMicrophoneStream({
+        sampleRate: DEFAULT_MIC_SAMPLE_RATE,
+        onChunk: (chunk) => {
+          if (!recordingRef.current) return;
+          if (chunksRef.current.length < ENROLL_MAX_FRAMES) {
+            chunksRef.current.push(chunk.base64);
+            if (chunksRef.current.length >= ENROLL_MAX_FRAMES) void finish();
+          }
+        },
+      });
+      // The dialog may have closed, or the take may have ended, before the
+      // browser handed back the stream: never leak an unreferenced microphone.
+      if (!mountedRef.current || !recordingRef.current) {
+        void mic.stop();
+        return;
+      }
+      micRef.current = mic;
+    } catch (failure) {
+      if (!mountedRef.current) return;
+      recordingRef.current = false;
+      clearTimers();
+      setErrorMessage(
+        failure instanceof Error && failure.message ? failure.message : "无法访问麦克风。",
+      );
+      setState("error");
+    }
+  }, [clearTimers, finish, state]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      recordingRef.current = false;
+      clearTimers();
+      stopMicrophone();
+    };
+  }, [clearTimers, stopMicrophone]);
+
+  const label =
+    state === "recording"
+      ? `录制中… ${secondsLeft}s`
+      : state === "uploading"
+        ? "保存中…"
+        : state === "done"
+          ? "已保存"
+          : state === "error"
+            ? "重试录入"
+            : "录入声音";
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border px-3 py-3">
+      <div className="text-sm font-medium">声音（声纹）</div>
+      <p className="text-sm text-muted-foreground">
+        录制 5 秒，用于语音对话时只识别你的声音。
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="voice-enroll-button"
+          onClick={() => {
+            void start();
+          }}
+          disabled={state === "recording" || state === "uploading"}
+        >
+          {state === "uploading" ? <Loader2 className="animate-spin" aria-hidden /> : null}
+          {label}
+        </Button>
+        {state === "error" && errorMessage ? (
+          <span role="alert" className="text-xs text-destructive">
+            {errorMessage}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 function PendingJoinRequestCard({

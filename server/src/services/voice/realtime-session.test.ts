@@ -272,16 +272,21 @@ describe("realtime session input normalization", () => {
 describe("realtime session uplink noise gate", () => {
   const savedGate = process.env.PAPERCLIP_VOICE_NOISE_GATE;
   const savedGateRms = process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
+  const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
 
   beforeEach(() => {
     vi.useFakeTimers();
     delete process.env.PAPERCLIP_VOICE_NOISE_GATE;
     delete process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
+    // Gain is covered by its own block; with 1.0 the sample-level assertions
+    // below describe the gate alone instead of the gate plus a 1.8x scale.
+    process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
   });
   afterEach(() => {
     vi.useRealTimers();
     restoreEnv("PAPERCLIP_VOICE_NOISE_GATE", savedGate);
     restoreEnv("PAPERCLIP_VOICE_NOISE_GATE_RMS", savedGateRms);
+    restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
   });
 
   function appendPcm16(client: FakeSocket, pcm: Int16Array): void {
@@ -348,10 +353,99 @@ describe("realtime session uplink noise gate", () => {
   });
 });
 
+describe("realtime session uplink input gain", () => {
+  const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    delete process.env.PAPERCLIP_VOICE_INPUT_GAIN;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
+  });
+
+  function appendPcm16(client: FakeSocket, pcm: Int16Array): void {
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+  }
+
+  function forwardedSamples(upstream: FakeSocket, index = 0): number[] {
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    return Array.from(decodeF32le(String(appends[index]!.audio)));
+  }
+
+  it("applies the default 1.8x gain and clears the noise gate", () => {
+    const { client, upstream, session } = startSession();
+
+    // Raw RMS ≈ 0.0092 (below the old 0.008 gate only barely, and typical of a
+    // laptop mic). Gained: round(300 * 1.8) = 540, RMS ≈ 0.0165 > 0.006.
+    appendPcm16(client, new Int16Array(320).fill(300));
+
+    const forwarded = forwardedSamples(upstream);
+    expect(forwarded).toHaveLength(320);
+    expect(forwarded.every((sample) => sample === 540 / 32768)).toBe(true);
+    session.dispose();
+  });
+
+  it("leaves samples untouched when the gain is 1", () => {
+    process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
+    const { client, upstream, session } = startSession();
+
+    appendPcm16(client, new Int16Array(320).fill(300));
+
+    const forwarded = forwardedSamples(upstream);
+    expect(forwarded).toHaveLength(320);
+    expect(forwarded.every((sample) => sample === 300 / 32768)).toBe(true);
+    session.dispose();
+  });
+
+  it("clamps a gained frame at the PCM16 range instead of wrapping", () => {
+    const { client, upstream, session } = startSession();
+
+    appendPcm16(client, new Int16Array(320).fill(30_000));
+    appendPcm16(client, new Int16Array(320).fill(-30_000));
+
+    const positive = forwardedSamples(upstream, 0);
+    const negative = forwardedSamples(upstream, 1);
+    expect(positive.every((sample) => sample === 32767 / 32768)).toBe(true);
+    expect(negative.every((sample) => sample === -32768 / 32768)).toBe(true);
+    session.dispose();
+  });
+
+  it("still gates the room floor after gain", () => {
+    const { client, upstream, session } = startSession();
+
+    // Raw RMS ≈ 0.0031; gained RMS ≈ 0.0055, still below the 0.006 gate.
+    appendPcm16(client, new Int16Array(320).fill(100));
+
+    const forwarded = forwardedSamples(upstream);
+    expect(forwarded).toHaveLength(320);
+    expect(forwarded.every((sample) => sample === 0)).toBe(true);
+    session.dispose();
+  });
+
+  it("falls back to the default gain for an invalid or non-positive value", () => {
+    for (const raw of ["not-a-number", "0", "-2"]) {
+      process.env.PAPERCLIP_VOICE_INPUT_GAIN = raw;
+      const { client, upstream, session } = startSession();
+
+      appendPcm16(client, new Int16Array(320).fill(300));
+
+      const forwarded = forwardedSamples(upstream);
+      expect(forwarded.every((sample) => sample === 540 / 32768)).toBe(true);
+      session.dispose();
+    }
+  });
+});
+
 describe("realtime session playback-window noise gate", () => {
   const savedEcho = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
   const savedGateRms = process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
   const savedPlaybackRms = process.env.PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS;
+  const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -359,12 +453,16 @@ describe("realtime session playback-window noise gate", () => {
     process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "off";
     delete process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
     delete process.env.PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS;
+    // Gain is covered by its own block; keeping it at 1.0 means the levels in
+    // this block are the levels the gate actually compares against.
+    process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
   });
   afterEach(() => {
     vi.useRealTimers();
     restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedEcho);
     restoreEnv("PAPERCLIP_VOICE_NOISE_GATE_RMS", savedGateRms);
     restoreEnv("PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS", savedPlaybackRms);
+    restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
   });
 
   function appendPcm16(client: FakeSocket, pcm: Int16Array): void {
@@ -387,9 +485,9 @@ describe("realtime session playback-window noise gate", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
-    // RMS ≈ 0.010: above the idle gate (0.008) but below the playback gate
-    // (0.012), so it is rejected as leakage while the window is open.
-    const leakage = new Int16Array(320).fill(328);
+    // RMS ≈ 0.009: above the idle gate (0.006) but below the playback gate
+    // (0.010), so it is rejected as leakage while the window is open.
+    const leakage = new Int16Array(320).fill(300);
     appendPcm16(client, leakage);
 
     let appends = upstream.framesOfType("input_audio_buffer.append");
@@ -414,7 +512,7 @@ describe("realtime session playback-window noise gate", () => {
     playClip(upstream);
 
     // RMS ≈ 0.015: the level that the old 0.02 playback gate zeroed in the
-    // field (74% of a user's frames). It is above 0.012, so it is confirmed
+    // field (74% of a user's frames). It is above 0.010, so it is confirmed
     // after 200 ms and then passes.
     const speech = new Int16Array(320).fill(490);
     for (let index = 0; index < 10; index += 1) appendPcm16(client, speech);
@@ -437,8 +535,8 @@ describe("realtime session playback-window noise gate", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
-    // RMS ≈ 0.010 stays gated inside the window.
-    const leakage = new Int16Array(320).fill(328);
+    // RMS ≈ 0.009 stays gated inside the window.
+    const leakage = new Int16Array(320).fill(300);
     vi.advanceTimersByTime(400);
     appendPcm16(client, leakage);
 
@@ -586,8 +684,8 @@ describe("realtime session playback-window noise gate", () => {
     // First segment: two frames below the playback floor are gated.
     sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
     playClip(upstream);
-    appendPcm16(client, new Int16Array(320).fill(328));
-    appendPcm16(client, new Int16Array(320).fill(328));
+    appendPcm16(client, new Int16Array(320).fill(300));
+    appendPcm16(client, new Int16Array(320).fill(300));
     sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
 
     const stops = logger.info.mock.calls.filter(
@@ -598,7 +696,7 @@ describe("realtime session playback-window noise gate", () => {
 
     // Second segment starts from zero: one gated frame, not three.
     sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
-    appendPcm16(client, new Int16Array(320).fill(328));
+    appendPcm16(client, new Int16Array(320).fill(300));
     sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
     const stopsAfter = logger.info.mock.calls.filter(
       (entry: unknown[]) => entry[1] === "voice speech stopped",
@@ -1770,16 +1868,22 @@ function restoreEnv(name: string, value: string | undefined): void {
 describe("realtime session echo suppression", () => {
   const savedMode = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
   const savedThreshold = process.env.PAPERCLIP_VOICE_ECHO_THRESHOLD;
+  const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
 
   beforeEach(() => {
     vi.useFakeTimers();
     delete process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
     delete process.env.PAPERCLIP_VOICE_ECHO_THRESHOLD;
+    // These cases compare the forwarded frame against the echo corpus sample
+    // for sample; a 1.8x uplink gain would rescale every expectation and has
+    // its own block, so pin it off here.
+    process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
   });
   afterEach(() => {
     vi.useRealTimers();
     restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedMode);
     restoreEnv("PAPERCLIP_VOICE_ECHO_THRESHOLD", savedThreshold);
+    restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
   });
 
   /** Plays 250 ms of assistant audio and returns the matching 16 kHz echo frame. */

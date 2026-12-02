@@ -94,21 +94,40 @@ function readEchoSuppressMode(): EchoSuppressorMode {
   return raw === "off" || raw === "observe" || raw === "on" ? raw : "on";
 }
 
+/** Laptop microphones often peak below the noise gate; scale the uplink before
+ *  the gate so ordinary speech clears it while the floor stays below. */
+const DEFAULT_INPUT_GAIN = 1.8;
+
 /**
- * Default uplink noise gate, in RMS of the normalized f32 signal (~ -42 dBFS).
- * Sits above typical room noise / faint speaker leakage and well below the RMS
- * of real speech (usually >= 0.05).
+ * `PAPERCLIP_VOICE_INPUT_GAIN` must be a positive finite multiplier; anything
+ * else falls back to {@link DEFAULT_INPUT_GAIN}. `1` leaves the uplink untouched.
  */
-const DEFAULT_NOISE_GATE_RMS = 0.008;
+function readInputGain(): number {
+  const raw = process.env.PAPERCLIP_VOICE_INPUT_GAIN?.trim();
+  if (!raw) return DEFAULT_INPUT_GAIN;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_INPUT_GAIN;
+  return value;
+}
+
+/**
+ * Default uplink noise gate, in RMS of the normalized f32 signal (~ -44 dBFS),
+ * measured after {@link DEFAULT_INPUT_GAIN}. Calibrated as one pair with that
+ * gain: at 1.8x an ordinary close-talk frame clears 0.006 comfortably, while
+ * room noise and hiss stay below it. Sits well below the RMS of loud speech
+ * (usually >= 0.05 before gain).
+ */
+const DEFAULT_NOISE_GATE_RMS = 0.006;
 
 /**
  * During/just after playback only a close-talk barge-in should pass; speaker
  * leakage and room noise sit below this, and passing them makes Sophon think
- * the user barged in and re-speak the reply. Kept above room noise but below
- * normal speech: 0.02 measured in practice zeroed 74% of a real user's frames,
- * while 0.012 still rejects the leakage floor and lets normal talking through.
+ * the user barged in and re-speak the reply. Calibrated with
+ * {@link DEFAULT_INPUT_GAIN}: 0.02 zeroed 74% of a real user's frames in
+ * practice, and 0.010 still rejects the leakage floor once the 1.8x gain is
+ * applied while letting ordinary talking through.
  */
-const DEFAULT_NOISE_GATE_PLAYBACK_RMS = 0.012;
+const DEFAULT_NOISE_GATE_PLAYBACK_RMS = 0.010;
 
 /**
  * How long after the last playback frame the elevated gate still applies.
@@ -409,6 +428,8 @@ export class VoiceRealtimeSession {
   private readonly noiseGateEnabled: boolean;
   private readonly noiseGateRms: number;
   private readonly noiseGatePlaybackRms: number;
+  /** Uplink gain applied to PCM16 before the rms/gate calculation. */
+  private readonly inputGain: number;
   /** Last time assistant playback audio reached the browser; drives the
    *  playback-window gate. `activeResponseId` is unreliable here because the
    *  upstream can run several responses concurrently. */
@@ -454,6 +475,7 @@ export class VoiceRealtimeSession {
     this.noiseGateEnabled = readNoiseGateEnabled();
     this.noiseGateRms = readNoiseGateRms();
     this.noiseGatePlaybackRms = readNoiseGatePlaybackRms();
+    this.inputGain = readInputGain();
     this.echoSuppressor = new EchoSuppressor({
       mode: readEchoSuppressMode(),
       threshold: readEchoThreshold(),
@@ -1033,6 +1055,11 @@ export class VoiceRealtimeSession {
    * Sophon's duplex engine only accepts normalized 16 kHz f32le. The browser sends
    * 16 kHz PCM16 without format metadata, so the relay converts and stamps the
    * frame instead of relying on the adapter to guess a sample rate.
+   *
+   * Order: decode PCM16 -> uplink gain -> rms/noise gate (and the playback burst
+   * machine, which must judge the same gained level) -> echo suppression ->
+   * f32le. Every downstream decision therefore sees the level the user's
+   * microphone should have produced.
    */
   private normalizeAppendFrame(frame: RealtimeJsonObject): RealtimeJsonObject {
     if (frame.type !== "input_audio_buffer.append") return frame;
@@ -1077,16 +1104,29 @@ export class VoiceRealtimeSession {
       pcm16[index] = bytes.readInt16LE(index * 2);
     }
 
+    // Uplink gain, applied before the rms/gate block below so a quiet laptop
+    // microphone reaches the gate at a level comparable to ordinary speech.
+    // Clamped to the PCM16 range: a loud talker clips at full scale, which is
+    // preferable to wrapping around.
+    if (this.inputGain !== 1) {
+      for (let index = 0; index < sampleCount; index += 1) {
+        const scaled = Math.round(pcm16[index] * this.inputGain);
+        pcm16[index] = scaled > 32767 ? 32767 : scaled < -32768 ? -32768 : scaled;
+      }
+    }
+
     // Noise gate. This is not a VAD replacement: it only zeroes frames whose
     // energy is below the human-speech floor — room noise, faint speaker
     // leakage, AGC-boosted hiss — so the upstream duplex engine stops reading
-    // them as a barge-in. Real speech (RMS usually >= 0.05) and genuine
-    // interruptions are far above the threshold and pass untouched.
-    // While a reply is playing (and for a short tail after it ends) the bar is
-    // raised: speaker leakage there is louder than idle room noise, and letting
-    // it through makes Sophon think the user barged in and re-speak the reply.
-    // Gated frames reach the echo suppressor as silence, which its energy floor
-    // already skips, so no special handling is needed there.
+    // them as a barge-in. Both thresholds are calibrated against the gain
+    // applied above, so they describe the level the gate actually sees.
+    // Real speech and genuine interruptions are far above the threshold and
+    // pass untouched. While a reply is playing (and for a short tail after it
+    // ends) the bar is raised: speaker leakage there is louder than idle room
+    // noise, and letting it through makes Sophon think the user barged in and
+    // re-speak the reply. Gated frames reach the echo suppressor as silence,
+    // which its energy floor already skips, so no special handling is needed
+    // there.
     this.gateTotalFrames += 1;
     let outputPcm16: Int16Array = pcm16;
     if (this.noiseGateEnabled) {

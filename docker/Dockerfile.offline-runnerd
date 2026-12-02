@@ -175,6 +175,11 @@ RUN mkdir -p packages/paperclip-runner/runner/target/release \
   && cp vendor-bin/paperclip-runnerd packages/paperclip-runner/runner/target/release/paperclip-runnerd \
   && chmod 0755 packages/paperclip-runner/runner/target/release/paperclip-runnerd \
   && test -x packages/paperclip-runner/runner/target/release/paperclip-runnerd
+# The image stages a prebuilt daemon (vendor-bin); never compile Rust in the
+# container. run-build.mjs's cargo phase ignores build:binary, so skip it
+# explicitly; build:binary (rewritten by the deploy script) still stages the
+# prebuilt binary in stage-dist-assets.
+ENV PAPERCLIP_SKIP_RUNNER_CARGO=1
 RUN pnpm --filter @paperclipai/paperclip-runner build
 ENV PAPERCLIP_RUNNER_VENDOR_REQUIRE_CURRENT=1
 RUN node server/scripts/prepare-runner-vendor.mjs

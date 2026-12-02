@@ -23,7 +23,14 @@ function cmd(label, command, args, cwd = packageRoot) {
 
 export function buildRunnerBuildPlan({ env = process.env } = {}) {
   const pnpm = resolvePnpmInvocation(env);
-  const prebuiltReleaseBinary = Boolean(env[RELEASE_ARTIFACTS_VARIABLE]?.trim());
+  // An image build stages a prebuilt daemon (vendor-bin) and must not compile
+  // Rust inside the container. `PAPERCLIP_RELEASE_RUNNER_ARTIFACTS_DIR` does that
+  // for release artifact directories, but it also requires a git checkout to
+  // verify the source revision, which the Docker build context does not have.
+  // This flag only skips the cargo phase; `build:binary` still stages the
+  // prebuilt binary in stage-dist-assets.
+  const prebuiltReleaseBinary =
+    Boolean(env[RELEASE_ARTIFACTS_VARIABLE]?.trim()) || env.PAPERCLIP_SKIP_RUNNER_CARGO === "1";
 
   const preDistChecks = [
     cmd("check:protocol-manifest", node, ["scripts/generate-protocol-manifest.mjs", "--check"]),

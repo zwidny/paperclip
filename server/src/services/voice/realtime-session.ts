@@ -1232,10 +1232,11 @@ export class VoiceRealtimeSession {
         // The speaker gate groups appends into 1 s windows, so they cannot be
         // normalized the moment they arrive. Non-append frames (including
         // `response.create`) still go straight through above and below.
-        // Only audio that could interrupt a reply needs a verdict: outside the
-        // playback window the uplink is forwarded immediately, so ordinary
-        // speech is never buffered or judged window by window.
-        if (this.speakerGate.enabled && this.inPlaybackWindow()) {
+        // Every append is verified, in and out of the playback window: the
+        // window decides what a verdict means, never whether one runs. VAD has
+        // to cover the whole session because mouse/keyboard/footsteps can arrive
+        // at any moment and would otherwise reach the upstream as a barge-in.
+        if (this.speakerGate.enabled) {
           this.enqueueUplinkFrame(frame);
           return;
         }
@@ -1322,9 +1323,9 @@ export class VoiceRealtimeSession {
    * are replaced with silence of the same length rather than dropped, so the
    * upstream VAD still sees a continuous 20 ms frame cadence.
    *
-   * Only called while {@link inPlaybackWindow} holds: the gate exists to stop a
-   * bystander from talking over the reply, not to judge the owner's normal
-   * speech.
+   * Called for every append while the gate is enabled: VAD runs for the whole
+   * session, and only what a verdict means depends on the playback window (see
+   * {@link dispatchUplinkWindow}).
    */
   private enqueueUplinkFrame(frame: RealtimeJsonObject): void {
     // A frame that is already normalized cannot be re-read as PCM16; forward it
@@ -1376,9 +1377,9 @@ export class VoiceRealtimeSession {
       });
   }
 
-  /** The gate only matters while a reply could be interrupted; outside that
-   *  window the uplink goes straight through so normal speech is never buffered
-   *  or judged. */
+  /** True while a reply is (or just was) playing, i.e. while a barge-in is
+   *  possible. The window never controls whether VAD runs, only whether an
+   *  identity verdict can silence the uplink. */
   private inPlaybackWindow(): boolean {
     return this.lastPlaybackAt > 0 && Date.now() - this.lastPlaybackAt < PLAYBACK_GATE_WINDOW_MS;
   }
@@ -1403,14 +1404,21 @@ export class VoiceRealtimeSession {
     }
     const { pass, speech } = await this.speakerGate.verify(merged);
     if (this.finalized) return;
-    // Wide in, strict out: forward a lone rejected window unchanged so a noisy
-    // score does not slice the owner's speech, and only silence once the gate
-    // has rejected enough windows in a row to indicate another speaker.
+    // Wide in, strict out, and only where it matters:
+    //  - non-speech (mouse, keyboard, footsteps) has no meaning and is silenced
+    //    at any time;
+    //  - outside the playback window the identity verdict is ignored: nobody can
+    //    be interrupting a reply that is not playing, and rejecting here only
+    //    risks cutting off the owner's own speech;
+    //  - inside the playback window a rejected window is forwarded until enough
+    //    rejections in a row indicate another speaker.
     let forward = true;
     if (!speech) {
-      // Non-speech (mouse, keyboard, footsteps) has no meaning and must never
-      // barge in. It does not affect the speaker streak.
+      // No meaning: mouse, keyboard, footsteps never reach the model.
       forward = false;
+    } else if (!this.inPlaybackWindow()) {
+      // Identity only matters while a reply could be interrupted.
+      forward = true;
     } else if (pass) {
       this.speakerRejectStreak = 0;
     } else {

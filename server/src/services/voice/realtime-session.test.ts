@@ -2017,8 +2017,9 @@ describe("realtime session speaker gate", () => {
   }
 
   /**
-   * Opens a playback window: `response.output_audio.delta` sets `lastPlaybackAt`,
-   * and only inside that window does the speaker gate buffer appends.
+   * Opens a playback window: `response.output_audio.delta` sets `lastPlaybackAt`.
+   * Appends are buffered and verified regardless, but only inside this window can
+   * a rejected verdict silence them.
    */
   function enterPlaybackWindow(upstream: FakeSocket): void {
     sendUpstream(upstream, {
@@ -2313,17 +2314,89 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("forwards appends immediately outside a playback window without verifying", () => {
-    const fetchMock = stubSpeaker(true);
+  it("buffers and verifies appends outside a playback window", async () => {
+    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: true });
     const { client, upstream, session } = startSession();
 
+    // No playback has happened, but VAD still runs for the whole session: the
+    // frames are held until a full 1 s window exists.
     appendFrames(client, 3);
-
-    // No playback has happened yet, so nothing is buffered and no verdict runs:
-    // normal speech must reach the upstream on the same tick it arrives.
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(3);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
-    expectForwarded(upstream, 0, 3, 8000);
+
+    appendFrames(client, WINDOW_FRAMES - 3);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+    session.dispose();
+  });
+
+  it("silences a non-speech window outside a playback window", async () => {
+    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: false });
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    // Mouse/keyboard noise has no meaning at any time of the session.
+    expectSilent(upstream, 0, WINDOW_FRAMES);
+    session.dispose();
+  });
+
+  it("forwards a speech window outside playback without touching the reject streak", async () => {
+    const fetchMock = stubSpeakerVerdicts(
+      { pass: false, speech: true }, // outside playback: identity ignored
+      { pass: false, speech: true }, // playback window 1: streak 1
+      { pass: false, speech: true }, // playback window 2: streak 2
+      { pass: false, speech: true }, // playback window 3: streak 3
+    );
+    const { client, upstream, session } = startSession();
+
+    // Outside the playback window a rejected identity verdict must not silence
+    // the owner and must not count toward the streak.
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+
+    for (let window = 0; window < 3; window += 1) {
+      enterPlaybackWindow(upstream);
+      appendFrames(client, WINDOW_FRAMES);
+      await tick();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // If the outside window had counted, the second playback window would
+    // already be silent. The streak starts at zero, so the third is the first
+    // silenced one.
+    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
+    expectForwarded(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3, 8000);
+    expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
+    session.dispose();
+  });
+
+  it("silences a non-speech playback window whatever the identity verdict says", async () => {
+    const fetchMock = stubSpeakerVerdicts(
+      { pass: false, speech: false },
+      { pass: false, speech: true },
+    );
+    const { client, upstream, session } = startSession();
+
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    expectSilent(upstream, 0, WINDOW_FRAMES);
+
+    // The non-speech window did not add to the streak: this rejection is #1.
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
     session.dispose();
   });
 
@@ -2391,18 +2464,25 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("forwards appends immediately once the playback window has expired", async () => {
-    const fetchMock = stubSpeaker(true);
+  it("buffers and verifies appends once the playback window has expired", async () => {
+    const fetchMock = stubSpeakerVerdicts({ pass: false, speech: true });
     const { client, upstream, session } = startSession();
 
     enterPlaybackWindow(upstream);
-    // Past PLAYBACK_GATE_WINDOW_MS: the reply is over, so the gate stands down.
+    // Past PLAYBACK_GATE_WINDOW_MS the reply is over. VAD still runs, but a
+    // rejected identity verdict must no longer silence the uplink.
     await tick(600);
     appendFrames(client, 2);
 
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(2);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
-    expectForwarded(upstream, 0, 2, 8000);
+
+    appendFrames(client, WINDOW_FRAMES - 2);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
     session.dispose();
   });
 });

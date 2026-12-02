@@ -515,16 +515,16 @@ describe("realtime session uplink input gain", () => {
     return Array.from(decodeF32le(String(appends[index]!.audio)));
   }
 
-  it("applies the default 1.8x gain and clears the noise gate", () => {
+  it("applies the default 3x gain and clears the noise gate", () => {
     const { client, upstream, session } = startSession();
 
-    // Raw RMS ≈ 0.0092 (below the old 0.008 gate only barely, and typical of a
-    // laptop mic). Gained: round(300 * 1.8) = 540, RMS ≈ 0.0165 > 0.006.
+    // Raw RMS ≈ 0.0092 (typical of a laptop mic). Gained: round(300 * 3) = 900,
+    // RMS ≈ 0.0275 > 0.006.
     appendPcm16(client, new Int16Array(320).fill(300));
 
     const forwarded = forwardedSamples(upstream);
     expect(forwarded).toHaveLength(320);
-    expect(forwarded.every((sample) => sample === 540 / 32768)).toBe(true);
+    expect(forwarded.every((sample) => sample === 900 / 32768)).toBe(true);
     session.dispose();
   });
 
@@ -556,8 +556,8 @@ describe("realtime session uplink input gain", () => {
   it("still gates the room floor after gain", () => {
     const { client, upstream, session } = startSession();
 
-    // Raw RMS ≈ 0.0031; gained RMS ≈ 0.0055, still below the 0.006 gate.
-    appendPcm16(client, new Int16Array(320).fill(100));
+    // Raw RMS ≈ 0.0019; gained RMS ≈ 0.0056, still below the 0.006 gate.
+    appendPcm16(client, new Int16Array(320).fill(60));
 
     const forwarded = forwardedSamples(upstream);
     expect(forwarded).toHaveLength(320);
@@ -573,7 +573,7 @@ describe("realtime session uplink input gain", () => {
       appendPcm16(client, new Int16Array(320).fill(300));
 
       const forwarded = forwardedSamples(upstream);
-      expect(forwarded.every((sample) => sample === 540 / 32768)).toBe(true);
+      expect(forwarded.every((sample) => sample === 900 / 32768)).toBe(true);
       session.dispose();
     }
   });

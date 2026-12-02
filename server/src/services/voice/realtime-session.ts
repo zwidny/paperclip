@@ -155,7 +155,7 @@ function readEchoSuppressMode(): EchoSuppressorMode {
 
 /** Laptop microphones often peak below the noise gate; scale the uplink before
  *  the gate so ordinary speech clears it while the floor stays below. */
-const DEFAULT_INPUT_GAIN = 1.8;
+const DEFAULT_INPUT_GAIN = 3.0;
 
 /**
  * `PAPERCLIP_VOICE_INPUT_GAIN` must be a positive finite multiplier; anything

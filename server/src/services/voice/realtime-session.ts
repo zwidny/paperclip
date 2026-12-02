@@ -1354,6 +1354,15 @@ export class VoiceRealtimeSession {
       merged.set(f, offset);
       offset += f.length;
     }
+    if (this.speakerGateDebugAppends < 16) {
+      this.speakerGateDebugAppends += 1;
+      let mergedNonZero = 0;
+      for (let i = 0; i < merged.length; i += 1) if (merged[i] !== 0) mergedNonZero += 1;
+      this.logger.info(
+        { companyId: this.companyId, mergedSamples: merged.length, mergedNonZero },
+        "voice speaker window body",
+      );
+    }
     const { pass } = await this.speakerGate.verify(merged);
     if (this.finalized) return;
     for (const pcm16 of frames) {

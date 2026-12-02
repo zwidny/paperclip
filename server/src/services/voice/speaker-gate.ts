@@ -74,9 +74,13 @@ export class SpeakerGate {
     // An empty buffer carries no voice to judge and would only waste a request.
     if (pcm16.length === 0) return { pass: true, score: null };
 
-    // `Buffer` is a `Uint8Array`, but the DOM `BodyInit` type does not accept the
-    // generic `Buffer<ArrayBufferLike>` this codebase's Node types produce.
-    const body = Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+    // Copy the samples. `Buffer.from(arrayBuffer, ...)` is a *view* over the
+    // window's memory; the request reads it asynchronously, and a view over an
+    // Int16Array that is later reused/collected can reach the socket as zeros
+    // (observed in the field: the relay saw 318/320 non-zero samples while the
+    // service received an all-zero body).
+    const body = Buffer.allocUnsafe(pcm16.byteLength);
+    Buffer.from(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength).copy(body);
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}/verify`, {

@@ -118,6 +118,20 @@ const DEFAULT_NOISE_GATE_PLAYBACK_RMS = 0.012;
 const PLAYBACK_GATE_WINDOW_MS = 500;
 
 /**
+ * Sophon treats 100 ms of voiced audio as a barge-in; mouse/step transients fit
+ * inside that. Hold 200 ms before letting playback-window audio reach the
+ * upstream so short bursts never become a turn.
+ *
+ * This is not delayed sending: every held frame is replaced with silence of the
+ * same length, so a transient never reaches the upstream at all. Once 200 ms of
+ * contiguous audio is confirmed, the merged frame carries all of it in one
+ * append, so the upstream still hears the full beginning of the utterance.
+ */
+const PLAYBACK_BURST_CONFIRM_FRAMES = 10; // 10 x 20 ms = 200 ms
+/** After a confirmed burst, this many quiet frames end it. */
+const PLAYBACK_BURST_RELEASE_FRAMES = 10;
+
+/**
  * `PAPERCLIP_VOICE_NOISE_GATE` toggles the uplink noise gate. Default is on;
  * only an explicit `0` / `off` / `false` disables it.
  */
@@ -382,6 +396,16 @@ export class VoiceRealtimeSession {
    *  a playback window can span segments and a cross-segment total was not
    *  readable. */
   private gatePlaybackFrames = 0;
+  /** Playback-window frames withheld while waiting for a sustained burst. */
+  private burstDroppedFrames = 0;
+  /** Frames held back until {@link PLAYBACK_BURST_CONFIRM_FRAMES} is reached. */
+  private burstFrames: Int16Array[] = [];
+  /** True once a burst has been confirmed and audio is passing straight through. */
+  private burstConfirmed = false;
+  /** Quiet frames counted since confirmation; releases at the release limit. */
+  private burstQuietFrames = 0;
+  /** Playback-window edge detector: a state change resets the burst machine. */
+  private wasInPlaybackWindow = false;
   private readonly noiseGateEnabled: boolean;
   private readonly noiseGateRms: number;
   private readonly noiseGatePlaybackRms: number;
@@ -568,6 +592,8 @@ export class VoiceRealtimeSession {
         // 81/80). Reset here, with the other per-segment counters, not on
         // speech_stopped, which the upstream may emit more than once.
         this.gatePlaybackFrames = 0;
+        // Burst drops are also per segment, alongside the gate counters.
+        this.burstDroppedFrames = 0;
         this.logger.info(
           {
             companyId: this.companyId,
@@ -597,6 +623,7 @@ export class VoiceRealtimeSession {
             frames: this.segmentFrames,
             gatedFrames: this.gateFrames,
             gatedPlaybackFrames: this.gatePlaybackFrames,
+            burstDroppedFrames: this.burstDroppedFrames,
             gateTotal: this.gateTotalFrames,
           },
           "voice speech stopped",
@@ -1047,6 +1074,7 @@ export class VoiceRealtimeSession {
     // Gated frames reach the echo suppressor as silence, which its energy floor
     // already skips, so no special handling is needed there.
     this.gateTotalFrames += 1;
+    let outputPcm16: Int16Array = pcm16;
     if (this.noiseGateEnabled) {
       let sumSquares = 0;
       for (let index = 0; index < sampleCount; index += 1) {
@@ -1056,11 +1084,21 @@ export class VoiceRealtimeSession {
       const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
       const inPlaybackWindow =
         this.lastPlaybackAt > 0 && Date.now() - this.lastPlaybackAt < PLAYBACK_GATE_WINDOW_MS;
-      const gateRms = inPlaybackWindow ? this.noiseGatePlaybackRms : this.noiseGateRms;
-      if (rms < gateRms) {
+      if (inPlaybackWindow !== this.wasInPlaybackWindow) {
+        this.wasInPlaybackWindow = inPlaybackWindow;
+        // Leaving the window abandons any half-confirmed burst; that audio was
+        // never forwarded, so it belongs in the dropped-frame stat.
+        if (!inPlaybackWindow) this.burstDroppedFrames += this.burstFrames.length;
+        this.resetPlaybackBurst();
+      }
+      if (inPlaybackWindow) {
+        // Sustained-speech confirmation replaces the plain threshold: a burst
+        // shorter than 200 ms is short-transient noise (mouse drag, footsteps)
+        // and must never reach the upstream as a barge-in.
+        outputPcm16 = this.applyPlaybackBurst(pcm16, rms);
+      } else if (rms < this.noiseGateRms) {
         pcm16.fill(0);
         this.gateFrames += 1;
-        if (inPlaybackWindow) this.gatePlaybackFrames += 1;
       }
     }
 
@@ -1070,7 +1108,7 @@ export class VoiceRealtimeSession {
     // An append without a declared rate is the browser's documented 16 kHz.
     const uplinkRate =
       typeof sampleRateHz === "number" ? sampleRateHz : DEFAULT_UPLINK_SAMPLE_RATE;
-    const uplink = this.echoSuppressor.processUplink(pcm16, uplinkRate);
+    const uplink = this.echoSuppressor.processUplink(outputPcm16, uplinkRate);
     if (uplink.withheld) {
       this.logger.debug?.(
         { companyId: this.companyId, maxNcc: uplink.maxNcc },
@@ -1078,8 +1116,9 @@ export class VoiceRealtimeSession {
       );
     }
 
-    const floats = Buffer.alloc(sampleCount * 4);
-    for (let index = 0; index < sampleCount; index += 1) {
+    const outputSamples = uplink.pcm16.length;
+    const floats = Buffer.alloc(outputSamples * 4);
+    for (let index = 0; index < outputSamples; index += 1) {
       floats.writeFloatLE(uplink.pcm16[index] / 32768, index * 4);
     }
 
@@ -1089,6 +1128,64 @@ export class VoiceRealtimeSession {
       format: "pcm_f32le",
       sample_rate_hz: 16000,
     };
+  }
+
+  /**
+   * Playback-window barge-in confirmation. A frame at or above the playback
+   * floor either passes through (burst already confirmed), is buffered until
+   * 200 ms of contiguous audio exists, or is replaced with silence while the
+   * burst is still unproven. Frames below the floor end an unconfirmed burst
+   * and are dropped entirely; after confirmation they are zeroed but still
+   * forwarded as the quiet tail, and enough of them release the latch.
+   */
+  private applyPlaybackBurst(pcm16: Int16Array, rms: number): Int16Array {
+    if (rms >= this.noiseGatePlaybackRms) {
+      if (this.burstConfirmed) return pcm16;
+      this.burstFrames.push(pcm16.slice());
+      if (this.burstFrames.length >= PLAYBACK_BURST_CONFIRM_FRAMES) {
+        const merged = new Int16Array(
+          this.burstFrames.reduce((total, frame) => total + frame.length, 0),
+        );
+        let offset = 0;
+        for (const frame of this.burstFrames) {
+          merged.set(frame, offset);
+          offset += frame.length;
+        }
+        this.burstFrames = [];
+        this.burstConfirmed = true;
+        this.burstQuietFrames = 0;
+        return merged;
+      }
+      // Held: the frame is replaced with silence, not delayed — the upstream
+      // sees silence here and the whole burst in the confirmation frame.
+      return new Int16Array(pcm16.length);
+    }
+
+    if (this.burstConfirmed) {
+      pcm16.fill(0);
+      this.gateFrames += 1;
+      this.gatePlaybackFrames += 1;
+      this.burstQuietFrames += 1;
+      if (this.burstQuietFrames >= PLAYBACK_BURST_RELEASE_FRAMES) {
+        this.resetPlaybackBurst();
+      }
+      return pcm16;
+    }
+
+    // Unproven burst interrupted by a quiet frame: drop every held frame so the
+    // upstream never learns the transient existed.
+    this.burstDroppedFrames += this.burstFrames.length;
+    this.resetPlaybackBurst();
+    pcm16.fill(0);
+    this.gateFrames += 1;
+    this.gatePlaybackFrames += 1;
+    return pcm16;
+  }
+
+  private resetPlaybackBurst(): void {
+    this.burstFrames = [];
+    this.burstConfirmed = false;
+    this.burstQuietFrames = 0;
   }
 
   /**
@@ -1238,6 +1335,8 @@ export class VoiceRealtimeSession {
     this.announcedTaskIds.clear();
     this.inFlightCalls = 0;
     this.userTurnActive = false;
+    this.wasInPlaybackWindow = false;
+    this.resetPlaybackBurst();
     return true;
   }
 

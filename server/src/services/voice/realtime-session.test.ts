@@ -409,19 +409,26 @@ describe("realtime session playback-window noise gate", () => {
     session.dispose();
   });
 
-  it("forwards normal speech above the playback floor during the window", () => {
+  it("forwards normal speech above the playback floor once it lasts 200 ms", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
     // RMS ≈ 0.015: the level that the old 0.02 playback gate zeroed in the
-    // field (74% of a user's frames). It is above 0.012 and must pass.
+    // field (74% of a user's frames). It is above 0.012, so it is confirmed
+    // after 200 ms and then passes.
     const speech = new Int16Array(320).fill(490);
-    appendPcm16(client, speech);
+    for (let index = 0; index < 10; index += 1) appendPcm16(client, speech);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
-    expect(appends).toHaveLength(1);
-    expect(Array.from(decodeF32le(String(appends[0]!.audio)))).toEqual(
-      Array.from(speech, (sample) => sample / 32768),
+    expect(appends).toHaveLength(10);
+    for (let index = 0; index < 9; index += 1) {
+      expect(Array.from(decodeF32le(String(appends[index]!.audio))).every((sample) => sample === 0))
+        .toBe(true);
+    }
+    const merged = decodeF32le(String(appends[9]!.audio));
+    expect(merged).toHaveLength(3_200);
+    expect(Array.from(merged)).toEqual(
+      Array.from({ length: 10 }, () => Array.from(speech, (sample) => sample / 32768)).flat(),
     );
     session.dispose();
   });
@@ -451,19 +458,106 @@ describe("realtime session playback-window noise gate", () => {
     session.dispose();
   });
 
-  it("still forwards a close-talk barge-in during playback", () => {
+  it("still forwards a close-talk barge-in during playback once confirmed", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
-    // RMS ≈ 0.2: a real interruption must reach the upstream.
+    // RMS ≈ 0.2: a real interruption must reach the upstream — after the
+    // 200 ms confirmation, as one merged frame.
     const bargeIn = new Int16Array(320).fill(6_500);
-    appendPcm16(client, bargeIn);
+    for (let index = 0; index < 10; index += 1) appendPcm16(client, bargeIn);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
-    expect(appends).toHaveLength(1);
-    expect(Array.from(decodeF32le(String(appends[0]!.audio)))).toEqual(
-      Array.from(bargeIn, (sample) => sample / 32768),
+    expect(appends).toHaveLength(10);
+    const merged = decodeF32le(String(appends[9]!.audio));
+    expect(merged).toHaveLength(3_200);
+    expect(Array.from(merged)).toEqual(
+      Array.from({ length: 10 }, () => Array.from(bargeIn, (sample) => sample / 32768)).flat(),
     );
+    session.dispose();
+  });
+
+  it("drops a short playback-window transient instead of forwarding it", () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { client, upstream, session } = startSession({ logger });
+    playClip(upstream);
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    // 3 x 20 ms = 60 ms of loud audio: far below the 200 ms confirmation, so
+    // it is treated as a mouse/step transient.
+    for (let index = 0; index < 3; index += 1) appendPcm16(client, new Int16Array(320).fill(6_500));
+    appendPcm16(client, new Int16Array(320).fill(20));
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(4);
+    for (const frame of appends) {
+      expect(Array.from(decodeF32le(String(frame.audio))).every((sample) => sample === 0))
+        .toBe(true);
+    }
+    const stop = logger.info.mock.calls.find(
+      (entry: unknown[]) => entry[1] === "voice speech stopped",
+    );
+    expect(stop![0]).toMatchObject({ burstDroppedFrames: 3 });
+    session.dispose();
+  });
+
+  it("forwards every frame after a 200 ms burst is confirmed", () => {
+    const { client, upstream, session } = startSession();
+    playClip(upstream);
+
+    const speech = new Int16Array(320).fill(6_500);
+    for (let index = 0; index < 12; index += 1) appendPcm16(client, speech);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(12);
+    for (let index = 0; index < 9; index += 1) {
+      expect(Array.from(decodeF32le(String(appends[index]!.audio))).every((sample) => sample === 0))
+        .toBe(true);
+    }
+    expect(decodeF32le(String(appends[9]!.audio))).toHaveLength(3_200);
+    for (let index = 10; index < 12; index += 1) {
+      expect(Array.from(decodeF32le(String(appends[index]!.audio)))).toEqual(
+        Array.from(speech, (sample) => sample / 32768),
+      );
+    }
+    session.dispose();
+  });
+
+  it("releases a confirmed burst after 10 quiet frames", () => {
+    const { client, upstream, session } = startSession();
+    playClip(upstream);
+
+    const speech = new Int16Array(320).fill(6_500);
+    for (let index = 0; index < 10; index += 1) appendPcm16(client, speech);
+    // 10 quiet frames end the confirmed burst.
+    for (let index = 0; index < 10; index += 1) appendPcm16(client, new Int16Array(320).fill(20));
+    // A new short transient must be dropped again, proving the release reset
+    // the latch rather than keeping it open.
+    for (let index = 0; index < 3; index += 1) appendPcm16(client, speech);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(23);
+    for (let index = 20; index < 23; index += 1) {
+      expect(Array.from(decodeF32le(String(appends[index]!.audio))).every((sample) => sample === 0))
+        .toBe(true);
+    }
+    session.dispose();
+  });
+
+  it("forwards short loud frames unchanged outside a playback window", () => {
+    const { client, upstream, session } = startSession();
+
+    const speech = new Int16Array(320).fill(6_500);
+    for (let index = 0; index < 3; index += 1) appendPcm16(client, speech);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(3);
+    for (const frame of appends) {
+      expect(Array.from(decodeF32le(String(frame.audio)))).toEqual(
+        Array.from(speech, (sample) => sample / 32768),
+      );
+    }
     session.dispose();
   });
 
@@ -1523,6 +1617,7 @@ describe("realtime session echo suppression", () => {
     client: FakeSocket,
     upstream: FakeSocket,
     amplitude = 0.3,
+    delayBeforeAppendMs = 0,
   ): Int16Array {
     const playback24k = toneSamples(6_000, 24_000);
     sendUpstream(upstream, {
@@ -1530,6 +1625,9 @@ describe("realtime session echo suppression", () => {
       delta: encodePcm16(toPcm16(playback24k)),
       sample_rate_hz: 24_000,
     });
+    // Past the playback window the burst-confirmation branch does not apply, so
+    // the probe frame reaches the echo suppressor directly.
+    if (delayBeforeAppendMs > 0) vi.advanceTimersByTime(delayBeforeAppendMs);
 
     const uplink16k = resampleSamples(playback24k, 24_000, 16_000);
     const end = uplink16k.length - 1_600; // 100 ms delay
@@ -1564,7 +1662,7 @@ describe("realtime session echo suppression", () => {
     process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "on";
     const { client, upstream, session } = startSession();
 
-    playAndBuildEcho(client, upstream);
+    playAndBuildEcho(client, upstream, 0.3, 600);
 
     const speech = toPcm16(noiseSamples(320, 7, 0.3));
     client.emit("message", JSON.stringify({
@@ -1585,7 +1683,7 @@ describe("realtime session echo suppression", () => {
     process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "observe";
     const { client, upstream, session } = startSession();
 
-    const echo = playAndBuildEcho(client, upstream);
+    const echo = playAndBuildEcho(client, upstream, 0.3, 600);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
     expect(appends).toHaveLength(1);

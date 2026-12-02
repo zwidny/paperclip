@@ -64,12 +64,21 @@ const MAX_TASK_POLL_MS = 30 * 60 * 1000;
 const FOLLOW_UP_RETRY_MS = 200;
 /** Upper bound on waiting for the window; after this the follow-up is dropped. */
 const FOLLOW_UP_MAX_WAIT_MS = 5_000;
-/** Give `extra_body.auto_response` time to start its own reply before we nudge.
- *  Measured: the upstream creates its own response ~65 ms after speech_stopped,
- *  but the tool-result path is slower — the field log showed `follow-up armed`
- *  about a second after we sent `function_call_output`, so a 600 ms nudge landed
- *  before the pending result existed and the answer was never spoken. */
-const FOLLOW_UP_OBSERVE_MS = 1_500;
+/** Observation period measured from the upstream's own acknowledgement.
+ *  The upstream commits our `function_call_output` as a conversation item and
+ *  then arms its own reply; field logs show `follow-up armed` ~2.6 s after we
+ *  sent the item, so timing from our send is not a stable clock. Once the item
+ *  is acknowledged, 600 ms is enough for `extra_body.auto_response` to start. */
+const FOLLOW_UP_OBSERVE_MS = 600;
+/** If the upstream never acknowledges the item, fall back to a longer wait
+ *  measured from when we sent it (field measurement: armed ~2.6 s later). */
+const FOLLOW_UP_ACK_TIMEOUT_MS = 3_000;
+const FOLLOW_UP_FALLBACK_OBSERVE_MS = 2_600;
+/** A follow-up that produced no audio at all was answered with an empty reply:
+ *  wait this long after the dispatch, then nudge once more. */
+const FOLLOW_UP_EMPTY_TIMEOUT_MS = 2_000;
+/** One retry after an empty follow-up; a second empty reply is not retried. */
+const FOLLOW_UP_MAX_ATTEMPTS = 2;
 /** The upstream has accepted a speak request but has not reported a response
  *  yet. A second `response.create` in this window is rejected as a race. */
 const SPEECH_DISPATCH_TIMEOUT_MS = 2_000;
@@ -343,8 +352,16 @@ function isInjectionRejection(text: string): boolean {
 }
 
 /** `Response is not active: resp-...` — the cancel-after-done race. */
-function isResponseNotActiveError(event: RealtimeJsonObject): boolean {
-  return event.type === "error" && readEventErrorText(event).includes("response is not active");
+/** Upstream races that mean "you asked too early", not a broken session. */
+const UPSTREAM_RACE_MARKERS = [
+  "response is not active",
+  "cannot reserve options while another response is active",
+];
+
+function isUpstreamRaceError(event: RealtimeJsonObject): boolean {
+  if (event.type !== "error") return false;
+  const text = readEventErrorText(event);
+  return UPSTREAM_RACE_MARKERS.some((marker) => text.includes(marker));
 }
 
 export function buildSophonUpstreamUrl(rawUrl: string, model: string): string {
@@ -395,6 +412,16 @@ export class VoiceRealtimeSession {
   private pendingFollowUp = false;
   private followUpStartedAt: number | null = null;
   private followUpRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** call_id whose function_call_output has been sent but not yet acknowledged
+   *  by the upstream as a conversation item. */
+  private pendingToolOutputCallId: string | null = null;
+  private toolOutputAckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Attempts already made for the current turn's follow-up (max 2). */
+  private followUpAttempts = 0;
+  /** Response id we believe is our own follow-up; its audio proves it spoke. */
+  private followUpAwaitingAudioId: string | null = null;
+  private followUpAudioSeen = false;
+  private followUpEmptyTimer: ReturnType<typeof setTimeout> | null = null;
   /** Set right after a `response.create`; cleared once the upstream reports. */
   private awaitingResponseSince: number | null = null;
   private inFlightCalls = 0;
@@ -574,6 +601,13 @@ export class VoiceRealtimeSession {
     }
 
     const normalized = this.protocol.normalizeIncoming(event);
+    // The confirmation we were waiting for: the upstream committed the tool
+    // result, so its own reply is now be armed. Start observing from here.
+    this.acknowledgeToolOutputIfPending(normalized);
+    // Our follow-up only counts as answered once audio reaches the client; the
+    // delta below can still be filtered as a duplicate/cancelled frame, so this
+    // decision is made on the raw event, before the filters.
+    this.noteFollowUpAudio(normalized);
     // A barge-in voids the response that was speaking: its late audio and
     // transcript must not reach the browser or poison the echo suppressor.
     const voidedByCancel = this.isCancelledResponseEvent(normalized);
@@ -591,10 +625,10 @@ export class VoiceRealtimeSession {
     // Cancelling an already-finished response is a normal race (`response.cancel`
     // fired just after `response.done`). Sophon reports it as a generic error;
     // forwarding it would paint a failure over a perfectly healthy turn.
-    if (normalized.type === "error" && isResponseNotActiveError(normalized)) {
+    if (normalized.type === "error" && isUpstreamRaceError(normalized)) {
       this.logger.debug?.(
         { companyId: this.companyId, upstreamError: readEventErrorText(normalized) },
-        "ignored upstream response-not-active race error",
+        "ignored upstream response race error",
       );
       return;
     }
@@ -720,19 +754,94 @@ export class VoiceRealtimeSession {
 
     this.sendToUpstream(sophonFunctionCallOutputItem(callId, JSON.stringify(result)));
     // OpenAI Realtime needs an explicit `response.create` after a
-    // `function_call_output`. Only ask for it once the duplex window is open, so
-    // it cannot collide with an active response or the user speaking.
-    this.requestFollowUp();
+    // `function_call_output`, but not before the upstream has committed the
+    // item. Arm the acknowledgement wait here; the ack (or its timeout) is what
+    // starts the observation period and eventually nudges.
+    this.pendingToolOutputCallId = callId;
+    this.followUpAttempts = 0;
+    this.followUpAwaitingAudioId = null;
+    this.followUpAudioSeen = false;
+    this.clearFollowUpEmptyTimer();
+    this.armToolOutputAckTimer(callId);
     this.trackTaskFromToolResult(result);
+  }
+
+  /** Starts the observe/timer cycle only once the upstream owns the tool result. */
+  private acknowledgeToolOutputIfPending(event: RealtimeJsonObject): void {
+    const item = asObject(event.item);
+    if (
+      event.type !== "conversation.item.created"
+      || item?.type !== "function_call_output"
+      || typeof item.call_id !== "string"
+      || item.call_id !== this.pendingToolOutputCallId
+    ) {
+      return;
+    }
+    this.pendingToolOutputCallId = null;
+    this.clearToolOutputAckTimer();
+    this.requestFollowUp(FOLLOW_UP_OBSERVE_MS);
+  }
+
+  private armToolOutputAckTimer(callId: string): void {
+    this.clearToolOutputAckTimer();
+    const timer = setTimeout(() => {
+      this.toolOutputAckTimer = null;
+      if (this.finalized) return;
+      if (this.pendingToolOutputCallId !== callId) return;
+      this.pendingToolOutputCallId = null;
+      this.requestFollowUp(FOLLOW_UP_FALLBACK_OBSERVE_MS);
+    }, FOLLOW_UP_ACK_TIMEOUT_MS);
+    timer.unref?.();
+    this.toolOutputAckTimer = timer;
+  }
+
+  private clearToolOutputAckTimer(): void {
+    if (!this.toolOutputAckTimer) return;
+    clearTimeout(this.toolOutputAckTimer);
+    this.toolOutputAckTimer = null;
+  }
+
+  /** Marks the follow-up as spoken on the first audio frame of its response. */
+  private noteFollowUpAudio(event: RealtimeJsonObject): void {
+    if (event.type !== "response.output_audio.delta") return;
+    if (this.followUpAwaitingAudioId === null) return;
+    if (nonEmptyString(event.response_id) !== this.followUpAwaitingAudioId) return;
+    this.followUpAudioSeen = true;
+    this.clearFollowUpEmptyTimer();
+    // The turn ended: any later tool call starts a fresh follow-up cycle.
+    this.followUpAttempts = 0;
+  }
+
+  private armFollowUpEmptyTimer(): void {
+    this.clearFollowUpEmptyTimer();
+    const timer = setTimeout(() => {
+      this.followUpEmptyTimer = null;
+      if (this.finalized) return;
+      if (this.followUpAudioSeen) return;
+      if (this.followUpAttempts >= FOLLOW_UP_MAX_ATTEMPTS) return;
+      this.requestFollowUp(FOLLOW_UP_OBSERVE_MS);
+    }, FOLLOW_UP_EMPTY_TIMEOUT_MS);
+    timer.unref?.();
+    this.followUpEmptyTimer = timer;
+  }
+
+  private clearFollowUpEmptyTimer(): void {
+    if (!this.followUpEmptyTimer) return;
+    clearTimeout(this.followUpEmptyTimer);
+    this.followUpEmptyTimer = null;
   }
 
   /**
    * Queues at most one follow-up response for the current turn. Several tool
    * results merge into it: the observe window starts at the first result and is
-   * never extended by later ones.
+   * never extended by later ones. `observeMs` is measured from the upstream's
+   * acknowledgement, or from a longer fallback when the ack never arrives.
    */
-  private requestFollowUp(): void {
-    if (this.pendingFollowUp) return;
+  private requestFollowUp(observeMs: number = FOLLOW_UP_OBSERVE_MS): void {
+    if (this.pendingFollowUp) {
+      this.tryFlushFollowUp();
+      return;
+    }
     this.pendingFollowUp = true;
     this.followUpStartedAt = Date.now();
     // Do not nudge blindly. Upstream `extra_body.auto_response` starts its own
@@ -745,7 +854,7 @@ export class VoiceRealtimeSession {
     const timer = setTimeout(() => {
       this.followUpRetryTimer = null;
       this.tryFlushFollowUp();
-    }, FOLLOW_UP_OBSERVE_MS);
+    }, observeMs);
     timer.unref?.();
     this.followUpRetryTimer = timer;
   }
@@ -781,6 +890,12 @@ export class VoiceRealtimeSession {
     this.clearPendingFollowUp();
     this.sendToUpstream(this.protocol.createResponse());
     this.markResponseDispatched();
+    // Track whether this attempt actually spoke: a follow-up that completes
+    // without any audio frame is the empty-reply failure from the field log.
+    this.followUpAttempts += 1;
+    this.followUpAwaitingAudioId = null;
+    this.followUpAudioSeen = false;
+    this.armFollowUpEmptyTimer();
   }
 
   private clearPendingFollowUp(): void {
@@ -1437,6 +1552,12 @@ export class VoiceRealtimeSession {
       this.announcementRetryTimer = null;
     }
     this.clearPendingFollowUp();
+    this.clearToolOutputAckTimer();
+    this.clearFollowUpEmptyTimer();
+    this.pendingToolOutputCallId = null;
+    this.followUpAttempts = 0;
+    this.followUpAwaitingAudioId = null;
+    this.followUpAudioSeen = false;
     this.clearAwaitingResponse();
     this.announcementQueue.length = 0;
     this.pendingAnnouncement = null;
@@ -1497,6 +1618,12 @@ export class VoiceRealtimeSession {
       const response = asObject(event.response);
       const id = nonEmptyString(response?.id) ?? null;
       if (id !== null) this.state.activeResponseId = id;
+
+      // First response after we nudged is ours: remember it so its audio can be
+      // attributed to the follow-up instead of an unrelated upstream response.
+      if (this.followUpAttempts > 0 && this.followUpAwaitingAudioId === null && id !== null) {
+        this.followUpAwaitingAudioId = id;
+      }
 
       // The upstream can release several drafts for one turn (measured: three
       // completed responses for a single utterance). Once a turn has spoken, any

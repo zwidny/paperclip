@@ -146,6 +146,14 @@ async function emitFunctionCall(
   await tick();
 }
 
+/** Emits the upstream event that commits a tool result as a conversation item. */
+function acknowledgeFunctionCallOutput(socket: FakeSocket, callId: string): void {
+  sendUpstream(socket, {
+    type: "conversation.item.created",
+    item: { type: "function_call_output", call_id: callId },
+  });
+}
+
 describe("realtime session tool advertisement", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -843,10 +851,13 @@ describe("realtime session function calls", () => {
       taskId: "run-1",
     });
 
-    // The upstream may answer the tool result on its own, so the relay observes
-    // for 1500 ms before nudging.
+    // The upstream may answer the tool result on its own, so the relay waits
+    // for the upstream to acknowledge the item before observing at all.
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
-    await tick(1500);
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    await tick(599);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    await tick(1);
     const creates = upstream.framesOfType("response.create");
     expect(creates).toHaveLength(1);
     expect("response" in creates[0]!).toBe(false);
@@ -901,7 +912,8 @@ describe("realtime session function calls", () => {
     expect(JSON.parse(String((outputs[0]!.item as Frame).output))).toEqual({
       error: "comment rejected",
     });
-    await tick(1500);
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
     // The relay is still alive: a later upstream event is still forwarded.
     sendUpstream(upstream, { type: "session.updated", session: { turn_state: "idle" } });
@@ -973,6 +985,7 @@ describe("realtime session follow-up window", () => {
     });
 
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     await tick(400);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
@@ -997,6 +1010,7 @@ describe("realtime session follow-up window", () => {
     });
 
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     await tick(400);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
@@ -1018,12 +1032,14 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
 
     await tick(4_000);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
-    // Budget is measured from `requestFollowUp`, so it already includes the 1500 ms
-    // observation period. Past the 5s cap the follow-up is dropped, not sent later.
+    // Budget is measured from `requestFollowUp` (the acknowledgement), so it
+    // already includes the 600 ms observation period. Past the 5s cap the
+    // follow-up is dropped, not sent later.
     await tick(1_500);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
     expect(warns.some((entry) => JSON.stringify(entry).includes("waitedMs"))).toBe(true);
@@ -1049,6 +1065,7 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-2" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_2");
 
     await tick(400);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
@@ -1086,6 +1103,9 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
     // The upstream starts a response on its own; that response owns the turn.
@@ -1108,6 +1128,7 @@ describe("realtime session follow-up window", () => {
       name: "spawn_task",
       args: { instruction: "列出今天的任务" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     fixture.bridge.getTaskStatus.mockResolvedValue({
       taskId: "run-1",
       state: "succeeded",
@@ -1144,6 +1165,7 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
     await tick();
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
@@ -1154,6 +1176,7 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-2" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_2");
     await tick(1_000);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
 
@@ -1172,6 +1195,7 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
     await tick();
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
@@ -1184,18 +1208,19 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-2" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_2");
 
     // Still inside the observe window: no nudge yet.
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
 
     // No 2s dispatch-gate wait: response.created already cleared the gate, so the
-    // follow-up goes out as soon as the 1500 ms observation ends.
-    await tick(1500);
+    // follow-up goes out as soon as the observation from the ack ends.
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(2);
     session.dispose();
   });
 
-  it("observes for 1500 ms before nudging a silent upstream", async () => {
+  it("waits for the upstream to acknowledge the tool output before nudging", async () => {
     const { upstream, session } = startSession();
 
     await emitFunctionCall(upstream, {
@@ -1204,11 +1229,38 @@ describe("realtime session follow-up window", () => {
       args: { taskId: "run-1" },
     });
 
-    // The window is open, but the relay still waits out the observation period.
-    await tick(1490);
+    // The item was sent, but the upstream has not committed it yet: no nudge,
+    // even once the short observation period would have elapsed.
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
-    await tick(20);
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    await tick(599);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    await tick(1);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("falls back to the long observation when the acknowledgement never arrives", async () => {
+    const { upstream, session } = startSession();
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    // No ack: after the 3s ack timeout the relay arms the longer observation.
+    await tick(3_100);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    // It is the 2600 ms fallback, not the 600 ms ack observation: still silent.
+    await tick(2_400);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    await tick(200);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
     session.dispose();
   });
@@ -1221,10 +1273,11 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
 
     // auto_response wins while we are still observing: the follow-up is voided.
     sendUpstream(upstream, { type: "response.created", response: { id: "resp-auto" } });
-    await tick(1500);
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
     // And finishing that reply does not revive the dropped nudge.
@@ -1243,6 +1296,7 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
 
     // The observe period ends with the response still active: stay silent.
     await tick(700);
@@ -1254,7 +1308,7 @@ describe("realtime session follow-up window", () => {
     session.dispose();
   });
 
-  it("observes once for several tool results in the same turn", async () => {
+  it("merges several tool results into one follow-up", async () => {
     const { upstream, session } = startSession();
 
     await emitFunctionCall(upstream, {
@@ -1268,11 +1322,14 @@ describe("realtime session follow-up window", () => {
       args: { taskId: "run-2" },
     });
 
-    // The second result neither restarts nor shortens the single observe window.
-    await tick(1490);
+    // A stale ack for the first result must not start the observe cycle.
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
-    await tick(20);
+    // The second result is the one the upstream committed: one single nudge.
+    acknowledgeFunctionCallOutput(upstream, "call_2");
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
 
     await tick(2_000);
@@ -1289,10 +1346,68 @@ describe("realtime session follow-up window", () => {
       name: "get_task_status",
       args: { taskId: "run-1" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     session.dispose();
     await tick(2_000);
 
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
+  });
+
+  it("nudges again when the follow-up produced no audio", async () => {
+    const { upstream, session } = startSession();
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    await tick(600);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // The upstream answers, but completes the response without any audio: the
+    // empty reply the field log showed. It is retried once.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-empty" } });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-empty" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // The empty-reply timeout, then the observe period before the second nudge.
+    await tick(2_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    await tick(600);
+    expect(upstream.framesOfType("response.create")).toHaveLength(2);
+    session.dispose();
+  });
+
+  it("does not retry after the follow-up produced audio", async () => {
+    const { upstream, session } = startSession();
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
+    await tick(600);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-live" } });
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      response_id: "resp-live",
+      delta: Buffer.from([0x00, 0x00]).toString("base64"),
+      sample_rate_hz: 24_000,
+    });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-live" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // Audio was spoken, so the empty-reply retry is cancelled for good.
+    await tick(5_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
   });
 });
 
@@ -1346,6 +1461,7 @@ describe("realtime session announcements", () => {
       name: "spawn_task",
       args: { instruction: "列出今天的任务" },
     });
+    acknowledgeFunctionCallOutput(fixture.upstream, "call_1");
     fixture.bridge.getTaskStatus.mockResolvedValue({
       taskId: "run-1",
       state: "succeeded",
@@ -1699,8 +1815,9 @@ describe("realtime session duplicate response suppression", () => {
       name: "spawn_task",
       args: { instruction: "列出今天的任务" },
     });
+    acknowledgeFunctionCallOutput(upstream, "call_1");
     // Past the observe window, so the relay really sends response.create.
-    await tick(1500);
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
 
     created(upstream, R2);

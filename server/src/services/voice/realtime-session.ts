@@ -16,6 +16,7 @@
 import { createRequire } from "node:module";
 import { logger as serverLogger } from "../../middleware/logger.js";
 import { EchoSuppressor, type EchoSuppressorMode } from "./echo-suppressor.js";
+import { SpeakerGate } from "./speaker-gate.js";
 import {
   buildSophonSessionUpdate,
   buildSophonTools,
@@ -93,6 +94,23 @@ const DEFAULT_ECHO_THRESHOLD = 0.6;
 /** Sophon's assistant audio rate; only used when an event omits the field. */
 const DEFAULT_PLAYBACK_SAMPLE_RATE = 24_000;
 const DEFAULT_UPLINK_SAMPLE_RATE = 16_000;
+/** 300 ms @ 16 kHz = 15 x 20 ms frames. */
+const SPEAKER_WINDOW_SAMPLES = 4_800;
+const DEFAULT_SPEAKER_TIMEOUT_MS = 800;
+
+/** `PAPERCLIP_VOICE_SPEAKER_URL` empty (the default) disables the speaker gate. */
+function readSpeakerUrl(): string {
+  return process.env.PAPERCLIP_VOICE_SPEAKER_URL?.trim() ?? "";
+}
+
+/** `PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS` must be a positive finite timeout. */
+function readSpeakerTimeoutMs(): number {
+  const raw = process.env.PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_SPEAKER_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_SPEAKER_TIMEOUT_MS;
+  return value;
+}
 
 /**
  * `PAPERCLIP_VOICE_ECHO_SUPPRESS` selects the echo policy. The default is `on`:
@@ -394,7 +412,14 @@ export class VoiceRealtimeSession {
   private readonly toolTimeoutMs: number;
   private readonly logger: VoiceRealtimeLogger;
   private readonly echoSuppressor: EchoSuppressor;
+  private readonly speakerGate: SpeakerGate;
   private readonly createUpstream: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
+
+  /** Decoded 16 kHz PCM16 frames waiting for a 300 ms verification window. */
+  private uplinkWindowFrames: Int16Array[] = [];
+  private uplinkWindowSamples = 0;
+  /** Serializes window verification so frames leave in order. */
+  private uplinkChain: Promise<void> = Promise.resolve();
 
   private readonly protocol = createSophonProtocol();
   private readonly pendingClientFrames: string[] = [];
@@ -510,6 +535,11 @@ export class VoiceRealtimeSession {
     this.echoSuppressor = new EchoSuppressor({
       mode: readEchoSuppressMode(),
       threshold: readEchoThreshold(),
+      logger: this.logger,
+    });
+    this.speakerGate = new SpeakerGate({
+      url: readSpeakerUrl(),
+      timeoutMs: readSpeakerTimeoutMs(),
       logger: this.logger,
     });
     this.createUpstream = options.createUpstream ?? ((url, headers) => new WebSocket(url, { headers }));
@@ -1172,8 +1202,15 @@ export class VoiceRealtimeSession {
     if (frame) {
       // Count the uplink segment before normalization so a dropped corrupt frame
       // still reflects the audio time the upstream VAD saw.
-      if (frame.type === "input_audio_buffer.append" && this.segmentStartedAt !== null) {
-        this.segmentFrames += 1;
+      if (frame.type === "input_audio_buffer.append") {
+        if (this.segmentStartedAt !== null) this.segmentFrames += 1;
+        // The speaker gate groups appends into 300 ms windows, so they cannot be
+        // normalized the moment they arrive. Non-append frames (including
+        // `response.create`) still go straight through above and below.
+        if (this.speakerGate.enabled) {
+          this.enqueueUplinkFrame(frame);
+          return;
+        }
       }
       this.enqueueFrame(JSON.stringify(this.normalizeAppendFrame(frame)));
       return;
@@ -1195,31 +1232,45 @@ export class VoiceRealtimeSession {
   private normalizeAppendFrame(frame: RealtimeJsonObject): RealtimeJsonObject {
     if (frame.type !== "input_audio_buffer.append") return frame;
 
-    const audio = nonEmptyString(frame.audio);
-    if (!audio) return frame;
-
-    // Reject obviously corrupt base64 instead of forwarding garbage upstream.
-    const payload = audio.replace(/=+$/, "");
-    if (payload.length % 4 === 1 || !/^[A-Za-z0-9+/]+$/.test(payload)) return frame;
-
-    let bytes: Buffer;
-    try {
-      bytes = Buffer.from(audio, "base64");
-    } catch {
-      return frame;
-    }
-    if (bytes.length === 0) return frame;
-
     // Already normalized: leave it untouched so a re-send cannot double-convert.
     if (frame.format === "pcm_f32le" && frame.sample_rate_hz === 16000) return frame;
 
-    const sampleRateHz = frame.sample_rate_hz;
+    const pcm16 = this.decodeAppendPcm16(frame);
+    if (!pcm16) return frame;
+
+    const sampleRateHz =
+      typeof frame.sample_rate_hz === "number" ? frame.sample_rate_hz : undefined;
     if (typeof sampleRateHz === "number" && sampleRateHz !== 16000) {
       this.logger.warn(
         { companyId: this.companyId, sampleRateHz },
         "voice input sample rate is not 16 kHz; forwarding as-is",
       );
     }
+
+    return this.normalizeAppendFrameFromSamples(pcm16, true, { sampleRateHz, frame });
+  }
+
+  /**
+   * Decodes the base64 PCM16 payload of an append, rejecting obviously corrupt
+   * input instead of forwarding garbage upstream. Returns null when the frame
+   * carries no usable audio; the caller then forwards the original unchanged.
+   */
+  private decodeAppendPcm16(frame: RealtimeJsonObject): Int16Array | null {
+    if (frame.type !== "input_audio_buffer.append") return null;
+
+    const audio = nonEmptyString(frame.audio);
+    if (!audio) return null;
+
+    const payload = audio.replace(/=+$/, "");
+    if (payload.length % 4 === 1 || !/^[A-Za-z0-9+/]+$/.test(payload)) return null;
+
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(audio, "base64");
+    } catch {
+      return null;
+    }
+    if (bytes.length === 0) return null;
 
     // Int16 is two bytes; a trailing odd byte cannot form a sample.
     const sampleCount = Math.floor(bytes.length / 2);
@@ -1234,6 +1285,83 @@ export class VoiceRealtimeSession {
     for (let index = 0; index < sampleCount; index += 1) {
       pcm16[index] = bytes.readInt16LE(index * 2);
     }
+    return pcm16;
+  }
+
+  /**
+   * Buffers one decoded append until a full 300 ms window exists, then verifies
+   * the window and forwards each frame with the same verdict. Rejected frames
+   * are replaced with silence of the same length rather than dropped, so the
+   * upstream VAD still sees a continuous 20 ms frame cadence.
+   */
+  private enqueueUplinkFrame(frame: RealtimeJsonObject): void {
+    // A frame that is already normalized cannot be re-read as PCM16; forward it
+    // as-is, matching the double-convert guard in normalizeAppendFrame.
+    if (frame.format === "pcm_f32le" && frame.sample_rate_hz === 16000) {
+      this.enqueueFrame(JSON.stringify(frame));
+      return;
+    }
+
+    const pcm16 = this.decodeAppendPcm16(frame);
+    if (!pcm16) {
+      // Fall back to forwarding the frame unchanged; the upstream rejects it loudly.
+      this.enqueueFrame(JSON.stringify(this.normalizeAppendFrame(frame)));
+      return;
+    }
+
+    this.uplinkWindowFrames.push(pcm16);
+    this.uplinkWindowSamples += pcm16.length;
+    if (this.uplinkWindowSamples < SPEAKER_WINDOW_SAMPLES) return;
+
+    const frames = this.uplinkWindowFrames;
+    this.uplinkWindowFrames = [];
+    this.uplinkWindowSamples = 0;
+    this.uplinkChain = this.uplinkChain
+      .then(() => this.dispatchUplinkWindow(frames))
+      .catch((error: unknown) => {
+        // Never let one failed window break the serial chain for later ones.
+        this.logger.warn(
+          { err: error, companyId: this.companyId },
+          "voice speaker window dispatch failed",
+        );
+      });
+  }
+
+  private async dispatchUplinkWindow(frames: Int16Array[]): Promise<void> {
+    if (this.finalized) return;
+    const total = frames.reduce((n, f) => n + f.length, 0);
+    const merged = new Int16Array(total);
+    let offset = 0;
+    for (const f of frames) {
+      merged.set(f, offset);
+      offset += f.length;
+    }
+    const { pass } = await this.speakerGate.verify(merged);
+    if (this.finalized) return;
+    for (const pcm16 of frames) {
+      const frame = this.normalizeAppendFrameFromSamples(pcm16, pass);
+      this.enqueueFrame(JSON.stringify(frame));
+    }
+  }
+
+  /**
+   * Shared tail of the append pipeline: uplink gain -> rms/noise gate (and the
+   * playback burst machine, which must judge the same gained level) -> echo
+   * suppression -> f32le. `pass === false` replaces the samples with silence of
+   * the same length first, so a rejected speaker window keeps the timeline.
+   *
+   * `options.frame` is the original append whose extra fields are preserved; the
+   * speaker-gate path builds a bare append because only the samples survive
+   * buffering.
+   */
+  private normalizeAppendFrameFromSamples(
+    pcm16: Int16Array,
+    pass: boolean,
+    options: { sampleRateHz?: number; frame?: RealtimeJsonObject } = {},
+  ): RealtimeJsonObject {
+    if (!pass) pcm16 = new Int16Array(pcm16.length);
+    const sampleCount = pcm16.length;
+    const sampleRateHz = options.sampleRateHz;
 
     // Uplink gain, applied before the rms/gate block below so a quiet laptop
     // microphone reaches the gate at a level comparable to ordinary speech.
@@ -1308,7 +1436,7 @@ export class VoiceRealtimeSession {
     }
 
     return {
-      ...frame,
+      ...(options.frame ?? { type: "input_audio_buffer.append" }),
       audio: floats.toString("base64"),
       format: "pcm_f32le",
       sample_rate_hz: 16000,

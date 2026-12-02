@@ -1974,6 +1974,148 @@ describe("realtime session barge-in cancellation", () => {
   });
 });
 
+describe("realtime session speaker gate", () => {
+  const savedUrl = process.env.PAPERCLIP_VOICE_SPEAKER_URL;
+  const savedTimeout = process.env.PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS;
+  const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
+  const savedEcho = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
+
+  const FRAME_SAMPLES = 320;
+  const WINDOW_FRAMES = 15;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    process.env.PAPERCLIP_VOICE_SPEAKER_URL = "http://paperclip-speaker:8009";
+    delete process.env.PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS;
+    // Lossless sample-level assertions: gain and echo suppression have their own
+    // blocks and would otherwise rescale or withhold frames.
+    process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
+    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "off";
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    restoreEnv("PAPERCLIP_VOICE_SPEAKER_URL", savedUrl);
+    restoreEnv("PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS", savedTimeout);
+    restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
+    restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedEcho);
+  });
+
+  function appendFrames(client: FakeSocket, count: number, value = 8000): void {
+    for (let index = 0; index < count; index += 1) {
+      client.emit("message", JSON.stringify({
+        type: "input_audio_buffer.append",
+        audio: encodePcm16(new Int16Array(FRAME_SAMPLES).fill(value)),
+      }));
+    }
+  }
+
+  function stubSpeaker(pass: boolean) {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ pass, score: pass ? 1 : 0.1 }),
+    } as unknown as Response));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("verifies one 300 ms window then forwards all 15 frames in order", async () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://paperclip-speaker:8009/verify");
+    expect((init.body as Buffer).byteLength).toBe(4_800 * 2);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(WINDOW_FRAMES);
+    for (const frame of appends) {
+      const samples = decodeF32le(String(frame.audio));
+      expect(samples).toHaveLength(FRAME_SAMPLES);
+      expect(
+        Array.from(samples).every((sample) => Math.abs(sample - 8000 / 32768) < 1e-6),
+      ).toBe(true);
+    }
+    session.dispose();
+  });
+
+  it("replaces every sample with silence when the window is rejected", async () => {
+    const fetchMock = stubSpeaker(false);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(WINDOW_FRAMES);
+    for (const frame of appends) {
+      const samples = decodeF32le(String(frame.audio));
+      expect(samples).toHaveLength(FRAME_SAMPLES);
+      expect(Array.from(samples).every((sample) => sample === 0)).toBe(true);
+    }
+    session.dispose();
+  });
+
+  it("holds frames and skips verification until a full window is buffered", async () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES - 1);
+    await tick();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("forwards every append immediately when the gate is disabled", () => {
+    delete process.env.PAPERCLIP_VOICE_SPEAKER_URL;
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, 1);
+
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("forwards a response.create immediately while a window is still buffering", async () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, 10);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
+
+    client.emit("message", JSON.stringify({ type: "response.create" }));
+
+    // The non-append frame must not wait for the 300 ms window.
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    appendFrames(client, WINDOW_FRAMES - 10);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+
+    // response.create reached the upstream before the window's appends.
+    const types = upstream.frames().map((frame) => frame.type);
+    const responseCreateIndex = types.indexOf("response.create");
+    const firstAppendIndex = types.indexOf("input_audio_buffer.append");
+    expect(responseCreateIndex).toBeGreaterThanOrEqual(0);
+    expect(responseCreateIndex).toBeLessThan(firstAppendIndex);
+    session.dispose();
+  });
+});
+
 function encodePcm16(pcm: Int16Array): string {
   const bytes = Buffer.alloc(pcm.length * 2);
   for (let index = 0; index < pcm.length; index += 1) {

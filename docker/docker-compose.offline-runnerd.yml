@@ -50,4 +50,8 @@ services:
       PAPERCLIP_TELEMETRY_DISABLED: "${PAPERCLIP_TELEMETRY_DISABLED:-1}"
       # Realtime voice: served by the in-app panel; off unless a deployment opts in.
       PAPERCLIP_VOICE_REALTIME_ENABLED: "${PAPERCLIP_VOICE_REALTIME_ENABLED:-0}"
+      # Speaker verification (only the enrolled voice reaches the model). Empty
+      # disables the gate; the service joins the same compose network.
+      PAPERCLIP_VOICE_SPEAKER_URL: "${PAPERCLIP_VOICE_SPEAKER_URL:-}"
+      PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS: "${PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS:-800}"
       DO_NOT_TRACK: "${DO_NOT_TRACK:-1}"

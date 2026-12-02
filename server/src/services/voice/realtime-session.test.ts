@@ -2020,6 +2020,42 @@ describe("realtime session speaker gate", () => {
     return fetchMock;
   }
 
+  /** One verdict per 1 s window; the last verdict repeats for later windows. */
+  function stubSpeakerSequence(...verdicts: boolean[]) {
+    let call = 0;
+    const fetchMock = vi.fn(async () => {
+      const pass = verdicts[Math.min(call, verdicts.length - 1)]!;
+      call += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ pass, score: pass ? 1 : 0.1 }),
+      } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  function expectForwarded(upstream: FakeSocket, start: number, end: number, value: number): void {
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    for (let index = start; index < end; index += 1) {
+      const samples = decodeF32le(String(appends[index]!.audio));
+      expect(samples).toHaveLength(FRAME_SAMPLES);
+      expect(
+        Array.from(samples).every((sample) => Math.abs(sample - value / 32768) < 1e-6),
+      ).toBe(true);
+    }
+  }
+
+  function expectSilent(upstream: FakeSocket, start: number, end: number): void {
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    for (let index = start; index < end; index += 1) {
+      const samples = decodeF32le(String(appends[index]!.audio));
+      expect(samples).toHaveLength(FRAME_SAMPLES);
+      expect(Array.from(samples).every((sample) => sample === 0)).toBe(true);
+    }
+  }
+
   it("verifies one 1 s window then forwards all 50 frames in order", async () => {
     const fetchMock = stubSpeaker(true);
     const { client, upstream, session } = startSession();
@@ -2050,7 +2086,7 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("replaces every sample with silence when the window is rejected", async () => {
+  it("forwards a single rejected window unchanged", async () => {
     const fetchMock = stubSpeaker(false);
     const { client, upstream, session } = startSession();
 
@@ -2060,11 +2096,64 @@ describe("realtime session speaker gate", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const appends = upstream.framesOfType("input_audio_buffer.append");
     expect(appends).toHaveLength(WINDOW_FRAMES);
-    for (const frame of appends) {
-      const samples = decodeF32le(String(frame.audio));
-      expect(samples).toHaveLength(FRAME_SAMPLES);
-      expect(Array.from(samples).every((sample) => sample === 0)).toBe(true);
+    // One noisy window is not treated as another speaker.
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+    session.dispose();
+  });
+
+  it("forwards the first rejected window and silences the second", async () => {
+    const fetchMock = stubSpeakerSequence(false, false);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 2);
+    expectSilent(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2);
+    session.dispose();
+  });
+
+  it("resets the reject streak on a passing window", async () => {
+    const fetchMock = stubSpeakerSequence(false, true, false);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 3);
+    // The middle pass clears the streak, so the third window is forwarded too.
+    for (let window = 0; window < 3; window += 1) {
+      expectForwarded(upstream, window * WINDOW_FRAMES, (window + 1) * WINDOW_FRAMES, 8000);
     }
+    session.dispose();
+  });
+
+  it("silences every window after two consecutive rejections", async () => {
+    const fetchMock = stubSpeakerSequence(false, false, false);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 3);
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+    expectSilent(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2);
+    expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
     session.dispose();
   });
 

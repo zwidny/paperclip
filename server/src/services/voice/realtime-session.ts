@@ -102,6 +102,13 @@ const DEFAULT_UPLINK_SAMPLE_RATE = 16_000;
  * added latency acceptable.
  */
 const SPEAKER_WINDOW_SAMPLES = 16_000;
+/**
+ * Consecutive rejected windows before the gate silences the uplink. A single
+ * low-score window in the middle of the owner's speech must not cut it: field
+ * scores for one person swing between 0.79 and 0.10 window to window, so one
+ * verdict is not enough evidence of another speaker.
+ */
+const SPEAKER_REJECT_STREAK = 2;
 const DEFAULT_SPEAKER_TIMEOUT_MS = 800;
 
 /** `PAPERCLIP_VOICE_SPEAKER_URL` empty (the default) disables the speaker gate. */
@@ -430,6 +437,8 @@ export class VoiceRealtimeSession {
   /** Decoded 16 kHz PCM16 frames waiting for a 1 s verification window. */
   private uplinkWindowFrames: Int16Array[] = [];
   private uplinkWindowSamples = 0;
+  /** Consecutive windows the speaker gate rejected; resets on any pass. */
+  private speakerRejectStreak = 0;
   private speakerGateDebugAppends = 0;
   /** Serializes window verification so frames leave in order. */
   private uplinkChain: Promise<void> = Promise.resolve();
@@ -1380,8 +1389,20 @@ export class VoiceRealtimeSession {
     }
     const { pass } = await this.speakerGate.verify(merged);
     if (this.finalized) return;
+    // Wide in, strict out: forward a lone rejected window unchanged so a noisy
+    // score does not slice the owner's speech, and only silence once the gate
+    // has rejected enough windows in a row to indicate another speaker.
+    let forward = true;
+    if (pass) {
+      this.speakerRejectStreak = 0;
+    } else {
+      this.speakerRejectStreak += 1;
+      forward = this.speakerRejectStreak < SPEAKER_REJECT_STREAK;
+    }
     for (const pcm16 of frames) {
-      const frame = this.normalizeAppendFrameFromSamples(pcm16, pass);
+      // `pass === false` zeroes the samples; passing `forward` keeps the
+      // accepted window intact and silences only a sustained mismatch.
+      const frame = this.normalizeAppendFrameFromSamples(pcm16, forward);
       this.enqueueFrame(JSON.stringify(frame));
     }
   }

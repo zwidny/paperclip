@@ -269,6 +269,110 @@ describe("realtime session input normalization", () => {
   });
 });
 
+describe("realtime session turn diagnostics", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function recordingLogger() {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  }
+
+  function infoCall(
+    logger: ReturnType<typeof recordingLogger>,
+    message: string,
+  ): { obj: Frame; msg: string } | undefined {
+    const call = logger.info.mock.calls.find(
+      (entry: unknown[]) => entry[1] === message,
+    );
+    return call ? { obj: call[0] as Frame, msg: String(call[1]) } : undefined;
+  }
+
+  const appendedAudio = Buffer.from([0x00, 0x00]).toString("base64");
+
+  function appendFrame(client: FakeSocket): void {
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: appendedAudio,
+    }));
+  }
+
+  it("logs voice speech started with the current turn state", () => {
+    const logger = recordingLogger();
+    const { upstream, session } = startSession({ logger });
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+
+    const entry = infoCall(logger, "voice speech started");
+    expect(entry).toBeDefined();
+    expect(entry!.obj).toMatchObject({
+      companyId: "company-1",
+      activeResponseId: null,
+      turnState: null,
+      msSinceLastResponseDone: null,
+    });
+    session.dispose();
+  });
+
+  it("logs the segment length as 20 ms per uplink append frame", () => {
+    const logger = recordingLogger();
+    const { client, upstream, session } = startSession({ logger });
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    for (let index = 0; index < 50; index += 1) appendFrame(client);
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+
+    const entry = infoCall(logger, "voice speech stopped");
+    expect(entry).toBeDefined();
+    expect(entry!.obj).toMatchObject({ segmentMs: 1000, frames: 50 });
+    session.dispose();
+  });
+
+  it("logs how long after speech_stopped a response was created", async () => {
+    const logger = recordingLogger();
+    const { client, upstream, session } = startSession({ logger });
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    for (let index = 0; index < 10; index += 1) appendFrame(client);
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+    await vi.advanceTimersByTimeAsync(300);
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+
+    const entry = infoCall(logger, "voice response created");
+    expect(entry).toBeDefined();
+    expect(entry!.obj).toMatchObject({
+      companyId: "company-1",
+      responseId: "resp-1",
+      msSinceSpeechStopped: 300,
+      lastSegmentMs: 200,
+    });
+    expect(typeof entry!.obj.msSinceSpeechStopped).toBe("number");
+    session.dispose();
+  });
+
+  it("logs voice response done with the upstream status", () => {
+    const logger = recordingLogger();
+    const { upstream, session } = startSession({ logger });
+
+    sendUpstream(upstream, {
+      type: "response.done",
+      response: { id: "resp-1", status: "completed" },
+    });
+
+    const entry = infoCall(logger, "voice response done");
+    expect(entry).toBeDefined();
+    expect(entry!.obj).toMatchObject({
+      companyId: "company-1",
+      responseId: "resp-1",
+      status: "completed",
+    });
+    session.dispose();
+  });
+});
+
 describe("realtime session function calls", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -865,6 +969,172 @@ describe("realtime session announcements", () => {
 
     expect(session.getPendingAnnouncementCount()).toBe(0);
     expect(upstream.itemsOfKind("message")).toHaveLength(0);
+  });
+});
+
+function encodePcm16(pcm: Int16Array): string {
+  const bytes = Buffer.alloc(pcm.length * 2);
+  for (let index = 0; index < pcm.length; index += 1) {
+    bytes.writeInt16LE(pcm[index], index * 2);
+  }
+  return bytes.toString("base64");
+}
+
+function decodeF32le(base64: string): Float32Array {
+  const bytes = Buffer.from(base64, "base64");
+  const samples = new Float32Array(Math.floor(bytes.length / 4));
+  for (let index = 0; index < samples.length; index += 1) {
+    samples[index] = bytes.readFloatLE(index * 4);
+  }
+  return samples;
+}
+
+function toPcm16(samples: Float32Array): Int16Array {
+  const pcm = new Int16Array(samples.length);
+  for (let index = 0; index < samples.length; index += 1) {
+    const value = Math.max(-1, Math.min(1, samples[index]));
+    pcm[index] = Math.round(value < 0 ? value * 0x8000 : value * 0x7fff);
+  }
+  return pcm;
+}
+
+/** Deterministic uniform noise in [-amplitude, amplitude]. */
+function noiseSamples(length: number, seed: number, amplitude = 0.5): Float32Array {
+  const out = new Float32Array(length);
+  let state = seed >>> 0;
+  for (let index = 0; index < length; index += 1) {
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    out[index] = ((state / 0x1_0000_0000) * 2 - 1) * amplitude;
+  }
+  return out;
+}
+
+/** Band-limited multi-tone signal; survives interpolation with little loss. */
+function toneSamples(length: number, rate: number): Float32Array {
+  const out = new Float32Array(length);
+  for (let index = 0; index < length; index += 1) {
+    const t = index / rate;
+    out[index] =
+      0.4 * Math.sin(2 * Math.PI * 300 * t)
+      + 0.25 * Math.sin(2 * Math.PI * 1_130 * t + 0.7)
+      + 0.1 * Math.sin(2 * Math.PI * 47 * t);
+  }
+  return out;
+}
+
+function resampleSamples(
+  samples: Float32Array,
+  fromRate: number,
+  toRate: number,
+): Float32Array {
+  const outputLength = Math.max(1, Math.floor((samples.length * toRate) / fromRate));
+  const ratio = fromRate / toRate;
+  const output = new Float32Array(outputLength);
+  for (let index = 0; index < outputLength; index += 1) {
+    const position = index * ratio;
+    const left = Math.floor(position);
+    const right = Math.min(left + 1, samples.length - 1);
+    const fraction = position - left;
+    output[index] = samples[left] * (1 - fraction) + samples[right] * fraction;
+  }
+  return output;
+}
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+describe("realtime session echo suppression", () => {
+  const savedMode = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
+  const savedThreshold = process.env.PAPERCLIP_VOICE_ECHO_THRESHOLD;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    delete process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
+    delete process.env.PAPERCLIP_VOICE_ECHO_THRESHOLD;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedMode);
+    restoreEnv("PAPERCLIP_VOICE_ECHO_THRESHOLD", savedThreshold);
+  });
+
+  /** Plays 250 ms of assistant audio and returns the matching 16 kHz echo frame. */
+  function playAndBuildEcho(
+    client: FakeSocket,
+    upstream: FakeSocket,
+    amplitude = 0.3,
+  ): Int16Array {
+    const playback24k = toneSamples(6_000, 24_000);
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      delta: encodePcm16(toPcm16(playback24k)),
+      sample_rate_hz: 24_000,
+    });
+
+    const uplink16k = resampleSamples(playback24k, 24_000, 16_000);
+    const end = uplink16k.length - 1_600; // 100 ms delay
+    const echoed = uplink16k.slice(end - 320, end);
+    for (let index = 0; index < echoed.length; index += 1) echoed[index] *= amplitude;
+
+    const frame = toPcm16(echoed);
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(frame),
+    }));
+    return frame;
+  }
+
+  it("zeroes an append that matches the audio just played", () => {
+    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "on";
+    const { client, upstream, session } = startSession();
+
+    const echo = playAndBuildEcho(client, upstream);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(appends[0]!.format).toBe("pcm_f32le");
+    expect(appends[0]!.sample_rate_hz).toBe(16000);
+
+    const suppressed = decodeF32le(String(appends[0]!.audio));
+    expect(suppressed).toHaveLength(echo.length);
+    expect(Array.from(suppressed).every((sample) => sample === 0)).toBe(true);
+    session.dispose();
+  });
+
+  it("forwards unrelated speech in the same session unchanged", () => {
+    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "on";
+    const { client, upstream, session } = startSession();
+
+    playAndBuildEcho(client, upstream);
+
+    const speech = toPcm16(noiseSamples(320, 7, 0.3));
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(speech),
+    }));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(2);
+    const forwarded = decodeF32le(String(appends[1]!.audio));
+    expect(Array.from(forwarded)).toEqual(
+      Array.from(speech, (sample) => sample / 32768),
+    );
+    session.dispose();
+  });
+
+  it("forwards everything unchanged in the default observe mode", () => {
+    const { client, upstream, session } = startSession();
+
+    const echo = playAndBuildEcho(client, upstream);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(Array.from(decodeF32le(String(appends[0]!.audio)))).toEqual(
+      Array.from(echo, (sample) => sample / 32768),
+    );
+    session.dispose();
   });
 });
 

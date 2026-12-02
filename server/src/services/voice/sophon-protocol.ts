@@ -25,11 +25,17 @@ export const SOPHON_OUTPUT_SAMPLE_RATE = 24000;
  * Sophon defaults this to 0, so a 200 ms breath mid-sentence scores
  * P(finished)=0.95 and gets answered immediately. A short grace period lets the
  * user keep talking: the pending reply is voided if the pause never completes.
+ * 0.7 s is long enough that a breath mid-sentence cannot trigger a reply.
  */
-export const SOPHON_MIN_RELEASE_S = 0.5;
-/** The grace period only applies once the user has spoken this long, so a short
- *  "喂 / 你好" is still answered immediately. Sophon's default is 1.0 s. */
-export const SOPHON_MIN_RELEASE_AFTER_S = 0.8;
+export const SOPHON_MIN_RELEASE_S = 0.7;
+/** The grace period only applies to segments at least this long
+ *  (`speech_ms >= min_release_after_s * 1000` in duplex.py). It must stay very
+ *  small: a short segment (a single word under the threshold) bypasses the wait
+ *  and is answered immediately, so one utterance split into several short
+ *  segments produces one reply per segment. Sophon's default is 1.0 s, which
+ *  makes that bypass the common case; 0.2 s keeps almost every real segment
+ *  inside the grace window. */
+export const SOPHON_MIN_RELEASE_AFTER_S = 0.2;
 
 /**
  * Environment defaults shared by the server config loader and the voice relay.

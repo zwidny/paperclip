@@ -15,6 +15,7 @@
 
 import { createRequire } from "node:module";
 import { logger as serverLogger } from "../../middleware/logger.js";
+import { EchoSuppressor, type EchoSuppressorMode } from "./echo-suppressor.js";
 import {
   buildSophonSessionUpdate,
   buildSophonTools,
@@ -69,6 +70,30 @@ const SPEECH_DISPATCH_TIMEOUT_MS = 2_000;
 const MAX_ANNOUNCEMENT_SUMMARY = 200;
 const MAX_ANNOUNCED_TASKS = 200;
 const MAX_EXECUTED_CALLS = 500;
+
+/** Default correlation threshold for the echo suppressor. */
+const DEFAULT_ECHO_THRESHOLD = 0.6;
+/** Sophon's assistant audio rate; only used when an event omits the field. */
+const DEFAULT_PLAYBACK_SAMPLE_RATE = 24_000;
+const DEFAULT_UPLINK_SAMPLE_RATE = 16_000;
+
+/**
+ * `PAPERCLIP_VOICE_ECHO_SUPPRESS` selects the echo policy. The default is
+ * `observe`, which only logs a verdict and never alters the audio.
+ */
+function readEchoSuppressMode(): EchoSuppressorMode {
+  const raw = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS?.trim().toLowerCase();
+  return raw === "off" || raw === "observe" || raw === "on" ? raw : "observe";
+}
+
+/** `PAPERCLIP_VOICE_ECHO_THRESHOLD` must be a correlation in [0, 1]. */
+function readEchoThreshold(): number {
+  const raw = process.env.PAPERCLIP_VOICE_ECHO_THRESHOLD?.trim();
+  if (!raw) return DEFAULT_ECHO_THRESHOLD;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 1) return DEFAULT_ECHO_THRESHOLD;
+  return value;
+}
 
 /** Error codes / texts Sophon uses when a `response.create` cannot start. */
 const INJECTION_REJECTION_MARKERS = [
@@ -249,6 +274,7 @@ export class VoiceRealtimeSession {
   private readonly announcementRetryMs: number;
   private readonly toolTimeoutMs: number;
   private readonly logger: VoiceRealtimeLogger;
+  private readonly echoSuppressor: EchoSuppressor;
   private readonly createUpstream: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
 
   private readonly protocol = createSophonProtocol();
@@ -276,6 +302,14 @@ export class VoiceRealtimeSession {
   private upstreamOpen = false;
   private finalized = false;
   private started = false;
+  /** Start of the current upstream VAD segment, or null when not speaking. */
+  private segmentStartedAt: number | null = null;
+  /** Uplink append frames counted during the current segment. */
+  private segmentFrames = 0;
+  /** Duration of the last completed segment; set on speech_stopped. */
+  private lastSegmentMs: number | null = null;
+  private lastSpeechStoppedAt: number | null = null;
+  private lastResponseDoneAt: number | null = null;
   private state: VoiceRealtimeSessionState = {
     activeResponseId: null,
     turnState: null,
@@ -303,6 +337,11 @@ export class VoiceRealtimeSession {
     this.announcementRetryMs = options.announcementRetryMs ?? DEFAULT_ANNOUNCEMENT_RETRY_MS;
     this.toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     this.logger = options.logger ?? serverLogger;
+    this.echoSuppressor = new EchoSuppressor({
+      mode: readEchoSuppressMode(),
+      threshold: readEchoThreshold(),
+      logger: this.logger,
+    });
     this.createUpstream = options.createUpstream ?? ((url, headers) => new WebSocket(url, { headers }));
   }
 
@@ -392,6 +431,9 @@ export class VoiceRealtimeSession {
     }
 
     const normalized = this.protocol.normalizeIncoming(event);
+    // Record our own playback before relaying it, so an echoed uplink frame can
+    // be matched against what actually went out.
+    this.capturePlaybackAudio(normalized);
     this.trackState(normalized);
     this.handleVoiceEvent(normalized);
 
@@ -421,14 +463,39 @@ export class VoiceRealtimeSession {
         void this.executeFunctionCall(event);
         return;
       case "input_audio_buffer.speech_started":
+        this.userTurnActive = true;
+        this.segmentStartedAt = Date.now();
+        this.segmentFrames = 0;
+        this.logger.info(
+          {
+            companyId: this.companyId,
+            activeResponseId: this.state.activeResponseId,
+            turnState: this.state.turnState,
+            msSinceLastResponseDone: this.lastResponseDoneAt === null
+              ? null
+              : Date.now() - this.lastResponseDoneAt,
+          },
+          "voice speech started",
+        );
+        return;
       case "turn_detected":
         this.userTurnActive = true;
         return;
-      case "input_audio_buffer.speech_stopped":
+      case "input_audio_buffer.speech_stopped": {
         this.userTurnActive = false;
+        // Each uplink append carries 20 ms of audio.
+        const segmentMs = this.segmentFrames * 20;
+        this.lastSegmentMs = segmentMs;
+        this.segmentStartedAt = null;
+        this.lastSpeechStoppedAt = Date.now();
+        this.logger.info(
+          { companyId: this.companyId, segmentMs, frames: this.segmentFrames },
+          "voice speech stopped",
+        );
         this.tryFlushFollowUp();
         this.flushAnnouncements();
         return;
+      }
       case "error":
         this.handleInjectionRejection(event);
         return;
@@ -782,6 +849,11 @@ export class VoiceRealtimeSession {
     }
 
     if (frame) {
+      // Count the uplink segment before normalization so a dropped corrupt frame
+      // still reflects the audio time the upstream VAD saw.
+      if (frame.type === "input_audio_buffer.append" && this.segmentStartedAt !== null) {
+        this.segmentFrames += 1;
+      }
       this.enqueueFrame(JSON.stringify(this.normalizeAppendFrame(frame)));
       return;
     }
@@ -832,9 +904,28 @@ export class VoiceRealtimeSession {
       );
     }
 
+    const pcm16 = new Int16Array(sampleCount);
+    for (let index = 0; index < sampleCount; index += 1) {
+      pcm16[index] = bytes.readInt16LE(index * 2);
+    }
+
+    // Echo check runs on the raw PCM16, before the f32le conversion: a frame
+    // identified as our own playback becomes silence, everything else is
+    // forwarded byte for byte as before.
+    // An append without a declared rate is the browser's documented 16 kHz.
+    const uplinkRate =
+      typeof sampleRateHz === "number" ? sampleRateHz : DEFAULT_UPLINK_SAMPLE_RATE;
+    const uplink = this.echoSuppressor.processUplink(pcm16, uplinkRate);
+    if (uplink.withheld) {
+      this.logger.debug?.(
+        { companyId: this.companyId, maxNcc: uplink.maxNcc },
+        "voice echo frame withheld",
+      );
+    }
+
     const floats = Buffer.alloc(sampleCount * 4);
     for (let index = 0; index < sampleCount; index += 1) {
-      floats.writeFloatLE(bytes.readInt16LE(index * 2) / 32768, index * 4);
+      floats.writeFloatLE(uplink.pcm16[index] / 32768, index * 4);
     }
 
     return {
@@ -843,6 +934,35 @@ export class VoiceRealtimeSession {
       format: "pcm_f32le",
       sample_rate_hz: 16000,
     };
+  }
+
+  /**
+   * Keeps the most recent assistant audio so the echo suppressor can compare
+   * an uplink frame against what the user just heard.
+   */
+  private capturePlaybackAudio(event: RealtimeJsonObject): void {
+    if (event.type !== "response.output_audio.delta") return;
+    const delta = nonEmptyString(event.delta);
+    if (!delta) return;
+
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(delta, "base64");
+    } catch {
+      return;
+    }
+    const sampleCount = Math.floor(bytes.length / 2);
+    if (sampleCount === 0) return;
+
+    const pcm16 = new Int16Array(sampleCount);
+    for (let index = 0; index < sampleCount; index += 1) {
+      pcm16[index] = bytes.readInt16LE(index * 2);
+    }
+    const sampleRateHz =
+      typeof event.sample_rate_hz === "number"
+        ? event.sample_rate_hz
+        : DEFAULT_PLAYBACK_SAMPLE_RATE;
+    this.echoSuppressor.pushPlayback(pcm16, sampleRateHz);
   }
 
   /**
@@ -974,6 +1094,20 @@ export class VoiceRealtimeSession {
     if (event.type === "response.created") {
       const response = asObject(event.response);
       if (typeof response?.id === "string") this.state.activeResponseId = response.id;
+      // One log per upstream response: comparing this count with the
+      // `voice speech started` count separates "one utterance split into
+      // several turns" from "one turn answered several times".
+      this.logger.info(
+        {
+          companyId: this.companyId,
+          responseId: typeof response?.id === "string" ? response.id : null,
+          msSinceSpeechStopped: this.lastSpeechStoppedAt === null
+            ? null
+            : Date.now() - this.lastSpeechStoppedAt,
+          lastSegmentMs: this.lastSegmentMs,
+        },
+        "voice response created",
+      );
       // A response started on its own (or as our follow-up): no extra follow-up
       // is needed, and any pending one would only duplicate the reply.
       this.clearAwaitingResponse();
@@ -984,6 +1118,14 @@ export class VoiceRealtimeSession {
     }
 
     if (event.type === "response.done") {
+      const response = asObject(event.response);
+      const responseId = typeof response?.id === "string" ? response.id : null;
+      const status = typeof response?.status === "string" ? response.status : null;
+      this.lastResponseDoneAt = Date.now();
+      this.logger.info(
+        { companyId: this.companyId, responseId, status },
+        "voice response done",
+      );
       this.state.activeResponseId = null;
       this.clearAwaitingResponse();
       this.tryFlushFollowUp();

@@ -216,10 +216,27 @@ else
   echo "!! docker/docker-compose.offline-runnerd.yml is missing; sync the repo before building" >&2
   exit 1
 fi
+# Reuse the UI bundle already in the running container: a server-only deploy has
+# no business rebuilding Vite (about 27 s) and would otherwise ship an image with
+# an empty ui/dist. Fall back to building it when there is no container to copy
+# from (first deploy).
+UI_BACKUP=/tmp/paperclip-ui-backup-$$
+if docker cp docker-server-1:/app/ui/dist "$UI_BACKUP" 2>/dev/null; then
+  export PAPERCLIP_SKIP_UI_BUILD=1
+  echo "    reusing ui/dist from the running container"
+else
+  echo "    no running container to reuse ui/dist from; building the UI"
+fi
+
 docker compose $files build server
 # Only recreate the server. `up -d` without --no-deps also recreates llm-proxy on
 # every deploy, which costs minutes and can interrupt other work.
 docker compose $files up -d --no-deps server
+
+if [ "$PAPERCLIP_SKIP_UI_BUILD" = "1" ]; then
+  docker cp "$UI_BACKUP/." docker-server-1:/app/ui/dist/
+  rm -rf "$UI_BACKUP"
+fi
 for i in $(seq 1 30); do
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3100/api/health || true)
   if [ "$code" = "200" ]; then echo "    health: 200 after ${i} checks"; exit 0; fi

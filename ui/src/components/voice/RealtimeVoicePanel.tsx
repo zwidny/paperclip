@@ -87,6 +87,8 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
   const playingRef = useRef(false);
   const micLevelRef = useRef(0);
   const bargeInFramesRef = useRef(0);
+  /** Drop audio that was already in flight when a barge-in cancelled the reply. */
+  const cancelGuardUntilRef = useRef(0);
   const onCloseRef = useRef(onClose);
 
   useEffect(() => {
@@ -99,6 +101,10 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
   }, []);
 
   const cancelPlayback = useCallback(() => {
+    // The server drops the cancelled response by id; this guard only covers the
+    // frames still crossing the wire around `response.cancel`. 200 ms is far
+    // shorter than the new reply's first packet, so it cannot swallow it.
+    cancelGuardUntilRef.current = Date.now() + 200;
     clientRef.current?.cancelResponse();
     playerRef.current?.interrupt();
     bargeInFramesRef.current = 0;
@@ -134,6 +140,7 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
       }),
       client.onAudio(({ base64 }) => {
         if (cancelled) return;
+        if (Date.now() < cancelGuardUntilRef.current) return;
         player.enqueue(base64);
         updatePlaying(true);
       }),

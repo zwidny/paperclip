@@ -405,7 +405,10 @@ describe("realtime session function calls", () => {
       taskId: "run-1",
     });
 
-    // The window is open, so the follow-up is requested immediately.
+    // The upstream may answer the tool result on its own, so the relay observes
+    // for 600 ms before nudging.
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    await tick(600);
     const creates = upstream.framesOfType("response.create");
     expect(creates).toHaveLength(1);
     expect("response" in creates[0]!).toBe(false);
@@ -581,7 +584,8 @@ describe("realtime session follow-up window", () => {
     await tick(4_000);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
-    // Past the 5s cap: the follow-up is dropped, not sent later.
+    // Budget is measured from `requestFollowUp`, so it already includes the 600 ms
+    // observation period. Past the 5s cap the follow-up is dropped, not sent later.
     await tick(1_500);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
     expect(warns.some((entry) => JSON.stringify(entry).includes("waitedMs"))).toBe(true);
@@ -743,9 +747,114 @@ describe("realtime session follow-up window", () => {
       args: { taskId: "run-2" },
     });
 
-    // No 2s wait: response.created already cleared the gate.
+    // Still inside the observe window: no nudge yet.
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // No 2s dispatch-gate wait: response.created already cleared the gate, so the
+    // follow-up goes out as soon as the 600 ms observation ends.
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(2);
     session.dispose();
+  });
+
+  it("observes for 600 ms before nudging a silent upstream", async () => {
+    const { upstream, session } = startSession();
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    // The window is open, but the relay still waits out the observation period.
+    await tick(590);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    await tick(20);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("does not nudge when the upstream starts its own response during the observe window", async () => {
+    const { upstream, session } = startSession();
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    // auto_response wins while we are still observing: the follow-up is voided.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-auto" } });
+    await tick(600);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    // And finishing that reply does not revive the dropped nudge.
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-auto" } });
+    await tick(400);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("waits for the window to open when it is still closed after the observe period", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    // The observe period ends with the response still active: stay silent.
+    await tick(700);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("observes once for several tool results in the same turn", async () => {
+    const { upstream, session } = startSession();
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    await emitFunctionCall(upstream, {
+      callId: "call_2",
+      name: "get_task_status",
+      args: { taskId: "run-2" },
+    });
+
+    // The second result neither restarts nor shortens the single observe window.
+    await tick(590);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    await tick(20);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    await tick(2_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("never nudges when the session is disposed during the observe window", async () => {
+    const { upstream, session } = startSession();
+
+    // The window is open the whole time: only the timer cleanup can stop the nudge.
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    session.dispose();
+    await tick(2_000);
+
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
   });
 });
 
@@ -969,6 +1078,110 @@ describe("realtime session announcements", () => {
 
     expect(session.getPendingAnnouncementCount()).toBe(0);
     expect(upstream.itemsOfKind("message")).toHaveLength(0);
+  });
+});
+
+describe("realtime session barge-in cancellation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const appendedAudio = Buffer.from([0x00, 0x00]).toString("base64");
+
+  it("drops the audio of the response that was cancelled", () => {
+    const { client, upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    client.emit("message", JSON.stringify({ type: "response.cancel" }));
+    expect(upstream.framesOfType("response.cancel")).toHaveLength(1);
+
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      response_id: "resp-1",
+      delta: appendedAudio,
+      sample_rate_hz: 24_000,
+    });
+    sendUpstream(upstream, {
+      type: "response.output_audio_transcript.delta",
+      response_id: "resp-1",
+      delta: "我帮你查一下今天的天气",
+    });
+
+    expect(client.framesOfType("response.output_audio.delta")).toHaveLength(0);
+    expect(client.framesOfType("response.output_audio_transcript.delta")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("still forwards the next response after a cancellation", () => {
+    const { client, upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    client.emit("message", JSON.stringify({ type: "response.cancel" }));
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      response_id: "resp-1",
+      delta: appendedAudio,
+      sample_rate_hz: 24_000,
+    });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1", status: "cancelled" } });
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-2" } });
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      response_id: "resp-2",
+      delta: appendedAudio,
+      sample_rate_hz: 24_000,
+    });
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe("resp-2");
+    session.dispose();
+  });
+
+  it("never replays an announcement that a barge-in interrupted", async () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const fixture = startSession({ logger });
+    const { client, upstream, session } = fixture;
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "spawn_task",
+      args: { instruction: "列出今天的任务" },
+    });
+    fixture.bridge.getTaskStatus.mockResolvedValue({
+      taskId: "run-1",
+      state: "succeeded",
+      summary: "三条任务",
+      title: "今日任务",
+      approvalId: null,
+    });
+    await tick(12);
+
+    // An open window injects the announcement; it is pending until response.created.
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-window" } });
+    await tick();
+    expect(upstream.itemsOfKind("message")).toHaveLength(1);
+
+    // The user barges in before the upstream acknowledges the announcement.
+    client.emit("message", JSON.stringify({ type: "response.cancel" }));
+    await tick(2_001);
+    sendUpstream(upstream, {
+      type: "error",
+      error: { type: "response_create_without_input", message: "no input" },
+    });
+    await tick(60);
+
+    // No retry was scheduled, so the interrupted announcement is never replayed.
+    expect(upstream.itemsOfKind("message")).toHaveLength(1);
+    expect(
+      logger.warn.mock.calls.some((entry: unknown[]) =>
+        entry[1] === "voice announcement rejected twice; dropping it"),
+    ).toBe(false);
+    session.dispose();
   });
 });
 

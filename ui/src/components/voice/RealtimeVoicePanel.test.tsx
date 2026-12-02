@@ -164,6 +164,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const entry of rendered.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
@@ -278,5 +279,43 @@ describe("RealtimeVoicePanel", () => {
 
     expect(client.sendAudioFrame).toHaveBeenLastCalledWith("real-mic-frame");
     expect(client.sendAudioFrame).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores audio arriving right after a barge-in", async () => {
+    vi.useFakeTimers();
+    renderPanel();
+    await flushMicrophone();
+    const client = mocks.FakeClient.instances[0];
+    const player = await mocks.createPcmPlayer.mock.results[0].value;
+    const options = mocks.createMicrophoneStream.mock.calls[0][0];
+
+    // A reply is playing, so the barge-in detector is armed.
+    act(() => {
+      for (const listener of client.listeners.audio) listener({ base64: "first-reply" });
+    });
+    expect(player.enqueue).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      for (let index = 0; index < 3; index += 1) {
+        options.onChunk({ base64: "barge-in", byteLength: 640, level: 0.5 });
+      }
+    });
+    expect(client.cancelResponse).toHaveBeenCalledTimes(1);
+
+    // In-flight frames of the cancelled reply must not be queued.
+    act(() => {
+      for (const listener of client.listeners.audio) listener({ base64: "stale-reply" });
+    });
+    expect(player.enqueue).toHaveBeenCalledTimes(1);
+
+    // Past the guard, the new reply is played normally.
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    act(() => {
+      for (const listener of client.listeners.audio) listener({ base64: "fresh-reply" });
+    });
+    expect(player.enqueue).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 });

@@ -64,6 +64,10 @@ const MAX_TASK_POLL_MS = 30 * 60 * 1000;
 const FOLLOW_UP_RETRY_MS = 200;
 /** Upper bound on waiting for the window; after this the follow-up is dropped. */
 const FOLLOW_UP_MAX_WAIT_MS = 5_000;
+/** Give `extra_body.auto_response` time to start its own reply before we nudge;
+ *  measured: the upstream creates its response ~65 ms after speech_stopped, but
+ *  the tool-result path can be slower. Nudging first produced two replies. */
+const FOLLOW_UP_OBSERVE_MS = 600;
 /** The upstream has accepted a speak request but has not reported a response
  *  yet. A second `response.create` in this window is rejected as a race. */
 const SPEECH_DISPATCH_TIMEOUT_MS = 2_000;
@@ -310,6 +314,8 @@ export class VoiceRealtimeSession {
   private lastSegmentMs: number | null = null;
   private lastSpeechStoppedAt: number | null = null;
   private lastResponseDoneAt: number | null = null;
+  /** Response id whose late audio must not reach the browser after a barge-in. */
+  private cancelledResponseId: string | null = null;
   private state: VoiceRealtimeSessionState = {
     activeResponseId: null,
     turnState: null,
@@ -431,9 +437,12 @@ export class VoiceRealtimeSession {
     }
 
     const normalized = this.protocol.normalizeIncoming(event);
+    // A barge-in voids the response that was speaking: its late audio and
+    // transcript must not reach the browser or poison the echo suppressor.
+    const voidedByCancel = this.isCancelledResponseEvent(normalized);
     // Record our own playback before relaying it, so an echoed uplink frame can
     // be matched against what actually went out.
-    this.capturePlaybackAudio(normalized);
+    if (!voidedByCancel) this.capturePlaybackAudio(normalized);
     this.trackState(normalized);
     this.handleVoiceEvent(normalized);
 
@@ -447,6 +456,8 @@ export class VoiceRealtimeSession {
       );
       return;
     }
+
+    if (voidedByCancel) return;
 
     this.sendToClient(normalized);
 
@@ -551,18 +562,27 @@ export class VoiceRealtimeSession {
   }
 
   /**
-   * Queues at most one follow-up response for the current turn. A second result
-   * in the same turn just nudges the existing follow-up instead of scheduling a
-   * second `response.create`.
+   * Queues at most one follow-up response for the current turn. Several tool
+   * results merge into it: the observe window starts at the first result and is
+   * never extended by later ones.
    */
   private requestFollowUp(): void {
-    if (this.pendingFollowUp) {
-      this.tryFlushFollowUp();
-      return;
-    }
+    if (this.pendingFollowUp) return;
     this.pendingFollowUp = true;
     this.followUpStartedAt = Date.now();
-    this.tryFlushFollowUp();
+    // Do not nudge blindly. Upstream `extra_body.auto_response` starts its own
+    // reply shortly after a tool result, so a `response.create` sent right now
+    // races it and produces two replies for one turn. Observe first: an incoming
+    // `response.created` calls `clearPendingFollowUp()` and cancels this timer.
+    // Only a silent upstream gets the explicit `response.create` that OpenAI
+    // Realtime requires after a `function_call_output`.
+    this.clearFollowUpRetryTimer();
+    const timer = setTimeout(() => {
+      this.followUpRetryTimer = null;
+      this.tryFlushFollowUp();
+    }, FOLLOW_UP_OBSERVE_MS);
+    timer.unref?.();
+    this.followUpRetryTimer = timer;
   }
 
   /**
@@ -848,6 +868,13 @@ export class VoiceRealtimeSession {
       return;
     }
 
+    if (frame?.type === "response.cancel") {
+      // Whatever is speaking right now is voided: its frames still in flight must
+      // not be replayed, and an interrupted announcement must not be retried.
+      this.cancelledResponseId = this.state.activeResponseId;
+      this.abandonPendingAnnouncement();
+    }
+
     if (frame) {
       // Count the uplink segment before normalization so a dropped corrupt frame
       // still reflects the audio time the upstream VAD saw.
@@ -966,6 +993,35 @@ export class VoiceRealtimeSession {
   }
 
   /**
+   * True when an upstream event still belongs to a response a barge-in cancelled.
+   * Only the reply's own audio/transcript frames qualify; `response.done` must keep
+   * flowing so the turn state is cleared.
+   */
+  private isCancelledResponseEvent(event: RealtimeJsonObject): boolean {
+    if (this.cancelledResponseId === null) return false;
+    switch (event.type) {
+      case "response.output_audio.delta":
+      case "response.output_audio_transcript.delta":
+      case "response.output_audio.done":
+      case "response.output_audio_transcript.done": {
+        const responseId = nonEmptyString(event.response_id);
+        return responseId !== null && responseId === this.cancelledResponseId;
+      }
+      default:
+        return false;
+    }
+  }
+
+  /** A barge-in voids the reply that was being spoken: do not retry or replay it. */
+  private abandonPendingAnnouncement(): void {
+    this.pendingAnnouncement = null;
+    if (this.announcementRetryTimer) {
+      clearTimeout(this.announcementRetryTimer);
+      this.announcementRetryTimer = null;
+    }
+  }
+
+  /**
    * Sophon refuses generation overrides on `response.create`. Instructions are
    * split into a conversation item; everything else is stripped before relay.
    */
@@ -1045,6 +1101,7 @@ export class VoiceRealtimeSession {
     this.clearAwaitingResponse();
     this.announcementQueue.length = 0;
     this.pendingAnnouncement = null;
+    this.cancelledResponseId = null;
     this.executedCalls.clear();
     this.announcedTaskIds.clear();
     this.inFlightCalls = 0;
@@ -1127,6 +1184,9 @@ export class VoiceRealtimeSession {
         "voice response done",
       );
       this.state.activeResponseId = null;
+      if (responseId !== null && responseId === this.cancelledResponseId) {
+        this.cancelledResponseId = null;
+      }
       this.clearAwaitingResponse();
       this.tryFlushFollowUp();
       this.flushAnnouncements();

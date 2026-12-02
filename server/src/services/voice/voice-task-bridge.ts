@@ -542,7 +542,17 @@ export function createDbVoiceTaskBridgeServices(
       const decision = await authorizationService(db).decide({
         actor: { type: "board", userId, source: "session", ignoreInstanceAdmin: true },
         action: "issue:comment",
-        resource: { type: "issue", companyId, issueId: issue.id },
+        // `authorization.ts` refuses issue:comment when the resource omits any of
+        // these three fields (see the deny_unsupported_action guard), so they have
+        // to carry the issue's actual state rather than just its id.
+        resource: {
+          type: "issue",
+          companyId,
+          issueId: issue.id,
+          status: issue.status,
+          assigneeAgentId: issue.assigneeAgentId ?? null,
+          assigneeUserId: issue.assigneeUserId ?? null,
+        },
       });
       if (!decision.allowed) {
         options.logger?.warn(

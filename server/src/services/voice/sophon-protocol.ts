@@ -8,7 +8,7 @@
  *      `response.function_call_arguments.done`;
  *   2. `response.create` rejects generation overrides, so instructions travel
  *      as a conversation item and the response body is stripped;
- *   3. input/output audio is PCM16 at 24 kHz.
+ *   3. input audio is normalized 16 kHz f32le, output audio is PCM16 at 24 kHz.
  */
 
 // Measured against the deployed Sophon session: `audio.input.sample_rate_hz` is
@@ -19,6 +19,17 @@
 // is measured; see doc/plans/2026-12-01-realtime-voice-full-duplex.md.
 export const SOPHON_INPUT_SAMPLE_RATE = 16000;
 export const SOPHON_OUTPUT_SAMPLE_RATE = 24000;
+
+/**
+ * Minimum pause before speaking after the turn model says "finished".
+ * Sophon defaults this to 0, so a 200 ms breath mid-sentence scores
+ * P(finished)=0.95 and gets answered immediately. A short grace period lets the
+ * user keep talking: the pending reply is voided if the pause never completes.
+ */
+export const SOPHON_MIN_RELEASE_S = 0.5;
+/** The grace period only applies once the user has spoken this long, so a short
+ *  "喂 / 你好" is still answered immediately. Sophon's default is 1.0 s. */
+export const SOPHON_MIN_RELEASE_AFTER_S = 0.8;
 
 /**
  * Environment defaults shared by the server config loader and the voice relay.
@@ -221,7 +232,8 @@ export interface SophonSessionUpdateInput {
 
 /**
  * Builds the `session.update` frame the relay sends as soon as the upstream
- * Sophon socket opens. PCM16 @ 24 kHz and server VAD are fixed for Phase 1.
+ * Sophon socket opens. Input is normalized 16 kHz f32le (the duplex engine
+ * rejects anything else), output is PCM16 @ 24 kHz, and server VAD is fixed.
  */
 export function buildSophonSessionUpdate(
   input: SophonSessionUpdateInput = {},
@@ -229,7 +241,7 @@ export function buildSophonSessionUpdate(
   const session: RealtimeJsonObject = {
     modalities: input.modalities ?? ["text", "audio"],
     voice: input.voice?.trim() || DEFAULT_VOICE_REALTIME_VOICE,
-    input_audio_format: "pcm16",
+    input_audio_format: "pcm_f32le",
     output_audio_format: "pcm16",
     input_audio_transcription: { model: "whisper-1" },
     turn_detection: { type: "server_vad" },
@@ -244,6 +256,12 @@ export function buildSophonSessionUpdate(
   // `function_call` (name + arguments). `auto_response` keeps the reply
   // automatic after a committed utterance. An empty list is omitted so the
   // model does not think tools exist.
+  //
+  // `min_release_s` / `min_release_after_s` mirror duplex.py's `MIN_RELEASE` /
+  // `MIN_RELEASE_AFTER` (env defaults 0 and 1.0). Sophon's 0 grace period lets a
+  // 200 ms breath mid-sentence score P(finished)=0.95 and be answered, turning
+  // one utterance into two replies; forcing a non-zero pause makes the pending
+  // reply wait and be voided if the user keeps talking.
   if (input.tools && input.tools.length > 0) {
     session.extra_body = {
       auto_response: true,
@@ -252,6 +270,8 @@ export function buildSophonSessionUpdate(
       tool_mode: "realtime",
       tools: input.tools,
       tool_choice: input.toolChoice?.trim() || "auto",
+      min_release_s: SOPHON_MIN_RELEASE_S,
+      min_release_after_s: SOPHON_MIN_RELEASE_AFTER_S,
     };
   }
 

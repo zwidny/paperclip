@@ -7,6 +7,8 @@ import {
   isVoiceTaskToolName,
   responseBodyFromEnvelope,
   SOPHON_INPUT_SAMPLE_RATE,
+  SOPHON_MIN_RELEASE_AFTER_S,
+  SOPHON_MIN_RELEASE_S,
   SOPHON_OUTPUT_SAMPLE_RATE,
   sophonAnnouncementItem,
   sophonFunctionCallOutputItem,
@@ -17,9 +19,16 @@ import {
 } from "./sophon-protocol.js";
 
 describe("sophon protocol constants", () => {
-  it("pins PCM16 at 24 kHz in both directions", () => {
+  it("pins the 16 kHz input and 24 kHz output rates", () => {
     expect(SOPHON_INPUT_SAMPLE_RATE).toBe(16000);
     expect(SOPHON_OUTPUT_SAMPLE_RATE).toBe(24000);
+  });
+
+  it("keeps the release grace period enabled", () => {
+    expect(SOPHON_MIN_RELEASE_S).toBeGreaterThan(0);
+    expect(SOPHON_MIN_RELEASE_S).toBeLessThan(1);
+    expect(SOPHON_MIN_RELEASE_AFTER_S).toBeGreaterThan(0);
+    expect(SOPHON_MIN_RELEASE_AFTER_S).toBeLessThan(SOPHON_MIN_RELEASE_S + 1);
   });
 });
 
@@ -32,7 +41,7 @@ describe("buildSophonSessionUpdate", () => {
       session: {
         modalities: ["text", "audio"],
         voice: "chelsie",
-        input_audio_format: "pcm16",
+        input_audio_format: "pcm_f32le",
         output_audio_format: "pcm16",
         input_audio_transcription: { model: "whisper-1" },
         turn_detection: { type: "server_vad" },
@@ -250,6 +259,8 @@ describe("session.update with tools", () => {
     expect(extra.auto_response).toBe(true);
     expect(session.tools).toBeUndefined();
     expect(extra.tool_choice).toBe("auto");
+    expect(extra.min_release_s).toBe(SOPHON_MIN_RELEASE_S);
+    expect(extra.min_release_after_s).toBe(SOPHON_MIN_RELEASE_AFTER_S);
   });
 
   it("omits tools entirely when none are offered", () => {

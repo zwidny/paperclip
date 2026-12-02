@@ -58,6 +58,14 @@ const DEFAULT_ANNOUNCEMENT_RETRY_MS = 200;
 const DEFAULT_TOOL_TIMEOUT_MS = 20_000;
 /** Stop polling a task after this long; the turn is over anyway. */
 const MAX_TASK_POLL_MS = 30 * 60 * 1000;
+/** Retry cadence while the duplex window is closed; the follow-up is dropped if
+ *  it never opens, because speaking over the user is worse than staying silent. */
+const FOLLOW_UP_RETRY_MS = 200;
+/** Upper bound on waiting for the window; after this the follow-up is dropped. */
+const FOLLOW_UP_MAX_WAIT_MS = 5_000;
+/** The upstream has accepted a speak request but has not reported a response
+ *  yet. A second `response.create` in this window is rejected as a race. */
+const SPEECH_DISPATCH_TIMEOUT_MS = 2_000;
 const MAX_ANNOUNCEMENT_SUMMARY = 200;
 const MAX_ANNOUNCED_TASKS = 200;
 const MAX_EXECUTED_CALLS = 500;
@@ -76,6 +84,7 @@ export interface VoiceRealtimeLogger {
   info(obj: unknown, msg?: string): void;
   warn(obj: unknown, msg?: string): void;
   error(obj: unknown, msg?: string): void;
+  debug?(obj: unknown, msg?: string): void;
 }
 
 /** Minimal surface of the server-side `ws` socket handed to the relay. */
@@ -206,6 +215,11 @@ function isInjectionRejection(text: string): boolean {
   return INJECTION_REJECTION_MARKERS.some((marker) => text.includes(marker));
 }
 
+/** `Response is not active: resp-...` — the cancel-after-done race. */
+function isResponseNotActiveError(event: RealtimeJsonObject): boolean {
+  return event.type === "error" && readEventErrorText(event).includes("response is not active");
+}
+
 export function buildSophonUpstreamUrl(rawUrl: string, model: string): string {
   const url = new URL(rawUrl);
   if (model && !url.searchParams.has("model")) {
@@ -248,6 +262,13 @@ export class VoiceRealtimeSession {
   private readonly announcementQueue: Array<{ taskId: string; text: string }> = [];
   private pendingAnnouncement: { taskId: string; text: string; retried: boolean } | null = null;
   private announcementRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** One pending follow-up per turn: several tool results in one turn must produce
+   *  a single `response.create` (OpenAI's documented merge behaviour). */
+  private pendingFollowUp = false;
+  private followUpStartedAt: number | null = null;
+  private followUpRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set right after a `response.create`; cleared once the upstream reports. */
+  private awaitingResponseSince: number | null = null;
   private inFlightCalls = 0;
   private userTurnActive = false;
   private upstream: VoiceRealtimeUpstreamSocket | null = null;
@@ -373,9 +394,22 @@ export class VoiceRealtimeSession {
     const normalized = this.protocol.normalizeIncoming(event);
     this.trackState(normalized);
     this.handleVoiceEvent(normalized);
+
+    // Cancelling an already-finished response is a normal race (`response.cancel`
+    // fired just after `response.done`). Sophon reports it as a generic error;
+    // forwarding it would paint a failure over a perfectly healthy turn.
+    if (normalized.type === "error" && isResponseNotActiveError(normalized)) {
+      this.logger.debug?.(
+        { companyId: this.companyId, upstreamError: readEventErrorText(normalized) },
+        "ignored upstream response-not-active race error",
+      );
+      return;
+    }
+
     this.sendToClient(normalized);
 
     if (normalized.type === "response.done" || normalized.type === "session.updated") {
+      this.tryFlushFollowUp();
       this.flushAnnouncements();
     }
   }
@@ -392,6 +426,8 @@ export class VoiceRealtimeSession {
         return;
       case "input_audio_buffer.speech_stopped":
         this.userTurnActive = false;
+        this.tryFlushFollowUp();
+        this.flushAnnouncements();
         return;
       case "error":
         this.handleInjectionRejection(event);
@@ -418,6 +454,7 @@ export class VoiceRealtimeSession {
       const oldest = this.executedCalls.values().next();
       if (!oldest.done) this.executedCalls.delete(oldest.value);
     }
+    // Several tool results can land in one turn; they merge into one follow-up.
     this.inFlightCalls += 1;
     let result: VoiceToolResult;
     try {
@@ -439,9 +476,71 @@ export class VoiceRealtimeSession {
     if (this.finalized) return;
 
     this.sendToUpstream(sophonFunctionCallOutputItem(callId, JSON.stringify(result)));
-    // Sophon refuses generation overrides, so a bare `response.create` it is.
-    this.sendToUpstream(this.protocol.createResponse());
+    // OpenAI Realtime needs an explicit `response.create` after a
+    // `function_call_output`. Only ask for it once the duplex window is open, so
+    // it cannot collide with an active response or the user speaking.
+    this.requestFollowUp();
     this.trackTaskFromToolResult(result);
+  }
+
+  /**
+   * Queues at most one follow-up response for the current turn. A second result
+   * in the same turn just nudges the existing follow-up instead of scheduling a
+   * second `response.create`.
+   */
+  private requestFollowUp(): void {
+    if (this.pendingFollowUp) {
+      this.tryFlushFollowUp();
+      return;
+    }
+    this.pendingFollowUp = true;
+    this.followUpStartedAt = Date.now();
+    this.tryFlushFollowUp();
+  }
+
+  /**
+   * Sends the pending follow-up if the duplex window is open, otherwise retries
+   * until `FOLLOW_UP_MAX_WAIT_MS` and then drops it.
+   */
+  private tryFlushFollowUp(): void {
+    if (!this.pendingFollowUp || this.finalized) return;
+
+    if (!this.canSpeak()) {
+      const startedAt = this.followUpStartedAt ?? Date.now();
+      const waitedMs = Date.now() - startedAt;
+      if (waitedMs < FOLLOW_UP_MAX_WAIT_MS) {
+        this.clearFollowUpRetryTimer();
+        const timer = setTimeout(() => {
+          this.followUpRetryTimer = null;
+          this.tryFlushFollowUp();
+        }, FOLLOW_UP_RETRY_MS);
+        timer.unref?.();
+        this.followUpRetryTimer = timer;
+        return;
+      }
+      this.logger.warn(
+        { companyId: this.companyId, waitedMs },
+        "voice follow-up dropped: duplex window stayed closed",
+      );
+      this.clearPendingFollowUp();
+      return;
+    }
+
+    this.clearPendingFollowUp();
+    this.sendToUpstream(this.protocol.createResponse());
+    this.markResponseDispatched();
+  }
+
+  private clearPendingFollowUp(): void {
+    this.pendingFollowUp = false;
+    this.followUpStartedAt = null;
+    this.clearFollowUpRetryTimer();
+  }
+
+  private clearFollowUpRetryTimer(): void {
+    if (!this.followUpRetryTimer) return;
+    clearTimeout(this.followUpRetryTimer);
+    this.followUpRetryTimer = null;
   }
 
   private async runToolWithTimeout(name: string, rawArguments: unknown): Promise<VoiceToolResult> {
@@ -548,17 +647,35 @@ export class VoiceRealtimeSession {
     }
   }
 
-  private canInjectAnnouncement(): boolean {
-    if (this.finalized || this.userTurnActive) return false;
+  private canSpeak(): boolean {
+    if (this.finalized) return false;
+    if (
+      this.awaitingResponseSince !== null
+      && Date.now() - this.awaitingResponseSince < SPEECH_DISPATCH_TIMEOUT_MS
+    ) {
+      return false;
+    }
+    if (this.userTurnActive) return false;
     if (this.inFlightCalls > 0) return false;
     if (this.state.activeResponseId !== null) return false;
     return this.state.turnState === null || this.state.turnState === "idle";
   }
 
+  private markResponseDispatched(): void {
+    this.awaitingResponseSince = Date.now();
+  }
+
+  private clearAwaitingResponse(): void {
+    this.awaitingResponseSince = null;
+  }
+
   private flushAnnouncements(): void {
     if (this.finalized) return;
     if (this.announcementRetryTimer) return;
-    if (!this.canInjectAnnouncement()) return;
+    // One announcement owns the window until its response starts; injecting a
+    // second here would create two responses for one turn.
+    if (this.pendingAnnouncement) return;
+    if (!this.canSpeak()) return;
     const next = this.announcementQueue.shift();
     if (!next) return;
     this.injectAnnouncement(next, false);
@@ -568,6 +685,7 @@ export class VoiceRealtimeSession {
     this.pendingAnnouncement = { ...entry, retried };
     this.sendToUpstream(sophonAnnouncementItem(entry.text));
     this.sendToUpstream(this.protocol.createResponse());
+    this.markResponseDispatched();
   }
 
   private handleInjectionRejection(event: RealtimeJsonObject): void {
@@ -590,7 +708,7 @@ export class VoiceRealtimeSession {
     this.announcementRetryTimer = setTimeout(() => {
       this.announcementRetryTimer = null;
       if (this.finalized) return;
-      if (!this.canInjectAnnouncement()) {
+      if (!this.canSpeak()) {
         // The window closed again: put it back at the front, never drop it.
         this.pendingAnnouncement = null;
         this.announcementQueue.unshift({ taskId: retryEntry.taskId, text: retryEntry.text });
@@ -663,7 +781,68 @@ export class VoiceRealtimeSession {
       return;
     }
 
+    if (frame) {
+      this.enqueueFrame(JSON.stringify(this.normalizeAppendFrame(frame)));
+      return;
+    }
+
     this.enqueueFrame(text);
+  }
+
+  /**
+   * Sophon's duplex engine only accepts normalized 16 kHz f32le. The browser sends
+   * 16 kHz PCM16 without format metadata, so the relay converts and stamps the
+   * frame instead of relying on the adapter to guess a sample rate.
+   */
+  private normalizeAppendFrame(frame: RealtimeJsonObject): RealtimeJsonObject {
+    if (frame.type !== "input_audio_buffer.append") return frame;
+
+    const audio = nonEmptyString(frame.audio);
+    if (!audio) return frame;
+
+    // Reject obviously corrupt base64 instead of forwarding garbage upstream.
+    const payload = audio.replace(/=+$/, "");
+    if (payload.length % 4 === 1 || !/^[A-Za-z0-9+/]+$/.test(payload)) return frame;
+
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(audio, "base64");
+    } catch {
+      return frame;
+    }
+    if (bytes.length === 0) return frame;
+
+    // Already normalized: leave it untouched so a re-send cannot double-convert.
+    if (frame.format === "pcm_f32le" && frame.sample_rate_hz === 16000) return frame;
+
+    const sampleRateHz = frame.sample_rate_hz;
+    if (typeof sampleRateHz === "number" && sampleRateHz !== 16000) {
+      this.logger.warn(
+        { companyId: this.companyId, sampleRateHz },
+        "voice input sample rate is not 16 kHz; forwarding as-is",
+      );
+    }
+
+    // Int16 is two bytes; a trailing odd byte cannot form a sample.
+    const sampleCount = Math.floor(bytes.length / 2);
+    if (bytes.length % 2 !== 0) {
+      this.logger.warn(
+        { companyId: this.companyId, byteLength: bytes.length },
+        "voice input append had a trailing partial sample; dropping it",
+      );
+    }
+
+    const floats = Buffer.alloc(sampleCount * 4);
+    for (let index = 0; index < sampleCount; index += 1) {
+      floats.writeFloatLE(bytes.readInt16LE(index * 2) / 32768, index * 4);
+    }
+
+    return {
+      ...frame,
+      audio: floats.toString("base64"),
+      format: "pcm_f32le",
+      sample_rate_hz: 16000,
+    };
   }
 
   /**
@@ -742,6 +921,8 @@ export class VoiceRealtimeSession {
       clearTimeout(this.announcementRetryTimer);
       this.announcementRetryTimer = null;
     }
+    this.clearPendingFollowUp();
+    this.clearAwaitingResponse();
     this.announcementQueue.length = 0;
     this.pendingAnnouncement = null;
     this.executedCalls.clear();
@@ -793,6 +974,10 @@ export class VoiceRealtimeSession {
     if (event.type === "response.created") {
       const response = asObject(event.response);
       if (typeof response?.id === "string") this.state.activeResponseId = response.id;
+      // A response started on its own (or as our follow-up): no extra follow-up
+      // is needed, and any pending one would only duplicate the reply.
+      this.clearAwaitingResponse();
+      this.clearPendingFollowUp();
       // The upstream accepted whatever was pending: the announcement landed.
       this.pendingAnnouncement = null;
       return;
@@ -800,6 +985,9 @@ export class VoiceRealtimeSession {
 
     if (event.type === "response.done") {
       this.state.activeResponseId = null;
+      this.clearAwaitingResponse();
+      this.tryFlushFollowUp();
+      this.flushAnnouncements();
     }
   }
 }

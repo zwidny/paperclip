@@ -95,6 +95,7 @@ function startSession(options: {
   issueId?: string | null;
   bridge?: VoiceTaskBridge | null;
   taskPollMs?: number;
+  logger?: { info: () => void; warn: (...args: unknown[]) => void; error: () => void };
 } = {}): SessionFixture {
   const client = new FakeSocket();
   const upstream = new FakeSocket();
@@ -110,7 +111,7 @@ function startSession(options: {
     connectTimeoutMs: 0,
     taskPollMs: options.taskPollMs ?? 10,
     announcementRetryMs: 20,
-    logger: silentLogger,
+    logger: options.logger ?? silentLogger,
   });
 
   session.start();
@@ -187,6 +188,87 @@ describe("realtime session tool advertisement", () => {
   });
 });
 
+describe("realtime session input normalization", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("converts browser PCM16 appends to normalized 16 kHz f32le", () => {
+    const { client, upstream, session } = startSession();
+
+    const pcm16 = Buffer.from([0xff, 0x7f]).toString("base64");
+    client.emit("message", JSON.stringify({ type: "input_audio_buffer.append", audio: pcm16 }));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const frame = appends[0]!;
+    expect(frame.format).toBe("pcm_f32le");
+    expect(frame.sample_rate_hz).toBe(16000);
+
+    const bytes = Buffer.from(String(frame.audio), "base64");
+    expect(bytes.length).toBe(4);
+    expect(bytes.readFloatLE(0)).toBeCloseTo(0.9999, 3);
+    session.dispose();
+  });
+
+  it("leaves an already normalized f32le append untouched", () => {
+    const { client, upstream, session } = startSession();
+
+    const audio = Buffer.from([0x00, 0x00, 0x80, 0x3f]).toString("base64");
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio,
+      format: "pcm_f32le",
+      sample_rate_hz: 16000,
+    }));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(appends[0]!.audio).toBe(audio);
+    expect(appends[0]!.format).toBe("pcm_f32le");
+    expect(appends[0]!.sample_rate_hz).toBe(16000);
+    session.dispose();
+  });
+
+  it("passes non-append frames through unchanged", () => {
+    const { client, upstream, session } = startSession();
+
+    client.emit("message", JSON.stringify({ type: "session.update", session: { turn_state: "idle" } }));
+
+    const updates = upstream.framesOfType("session.update");
+    // The relay's own session.update is first; the client frame follows verbatim.
+    expect(updates[updates.length - 1]).toEqual({
+      type: "session.update",
+      session: { turn_state: "idle" },
+    });
+    session.dispose();
+  });
+
+  it("converts and warns when the append declares a non-16 kHz rate", () => {
+    const warns: unknown[] = [];
+    const { client, upstream, session } = startSession({
+      logger: { info: () => {}, warn: (obj) => { warns.push(obj); }, error: () => {} },
+    });
+
+    const audio = Buffer.from([0x00, 0x00]).toString("base64");
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio,
+      sample_rate_hz: 24000,
+    }));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(appends[0]!.format).toBe("pcm_f32le");
+    expect(appends[0]!.sample_rate_hz).toBe(16000);
+    expect(warns.some((entry) => JSON.stringify(entry).includes("24000"))).toBe(true);
+    session.dispose();
+  });
+});
+
 describe("realtime session function calls", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -195,7 +277,7 @@ describe("realtime session function calls", () => {
     vi.useRealTimers();
   });
 
-  it("executes the tool and returns a function_call_output plus a bare response.create", async () => {
+  it("executes the tool, returns a function_call_output, and requests one follow-up response", async () => {
     const { upstream, session, bridge } = startSession();
 
     await emitFunctionCall(upstream, {
@@ -219,6 +301,7 @@ describe("realtime session function calls", () => {
       taskId: "run-1",
     });
 
+    // The window is open, so the follow-up is requested immediately.
     const creates = upstream.framesOfType("response.create");
     expect(creates).toHaveLength(1);
     expect("response" in creates[0]!).toBe(false);
@@ -273,6 +356,7 @@ describe("realtime session function calls", () => {
     expect(JSON.parse(String((outputs[0]!.item as Frame).output))).toEqual({
       error: "comment rejected",
     });
+    await tick(600);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
     // The relay is still alive: a later upstream event is still forwarded.
     sendUpstream(upstream, { type: "session.updated", session: { turn_state: "idle" } });
@@ -325,6 +409,275 @@ describe("realtime session function calls", () => {
   });
 });
 
+describe("realtime session follow-up window", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("waits for the active response to finish before requesting the follow-up", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    await tick(400);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // Exactly one nudge, even after more time passes.
+    await tick(2_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("waits for the user to stop speaking", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    await tick(400);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("drops the follow-up when the window never opens", async () => {
+    const warns: unknown[] = [];
+    const { upstream, session } = startSession({
+      logger: { info: () => {}, warn: (obj) => { warns.push(obj); }, error: () => {} },
+    });
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+
+    await tick(4_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    // Past the 5s cap: the follow-up is dropped, not sent later.
+    await tick(1_500);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    expect(warns.some((entry) => JSON.stringify(entry).includes("waitedMs"))).toBe(true);
+
+    // The pending follow-up is gone: finishing the stale response does not revive it.
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick(1_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("merges several tool results in one turn into one follow-up response", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    await emitFunctionCall(upstream, {
+      callId: "call_2",
+      name: "get_task_status",
+      args: { taskId: "run-2" },
+    });
+
+    await tick(400);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("does not retry a follow-up after the session is disposed", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    session.dispose();
+    await tick(2_000);
+
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+  });
+
+  it("drops a pending follow-up when the upstream starts its own response", async () => {
+    const { upstream, session } = startSession();
+
+    // A user turn keeps the follow-up pending instead of flushing it.
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    // The upstream starts a response on its own; that response owns the turn.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-auto" } });
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-auto" } });
+    await tick(400);
+
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("dispatches only the follow-up when a follow-up and an announcement share a window", async () => {
+    const fixture = startSession();
+    const { upstream, session } = fixture;
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "spawn_task",
+      args: { instruction: "列出今天的任务" },
+    });
+    fixture.bridge.getTaskStatus.mockResolvedValue({
+      taskId: "run-1",
+      state: "succeeded",
+      summary: "三条任务",
+      title: "今日任务",
+      approvalId: null,
+    });
+    await tick(12);
+    expect(session.getPendingAnnouncementCount()).toBe(1);
+    expect(upstream.framesOfType("response.create")).toHaveLength(0);
+
+    // One window opens: the follow-up wins, the announcement waits.
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    expect(upstream.itemsOfKind("message")).toHaveLength(0);
+    expect(session.getPendingAnnouncementCount()).toBe(1);
+
+    // The follow-up response finishes: the announcement gets the next window.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-2" } });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-2" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(2);
+    expect(upstream.itemsOfKind("message")).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("suppresses a second speak request until the dispatch timeout elapses", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // A second result wants to speak while our first dispatch is unacknowledged.
+    await emitFunctionCall(upstream, {
+      callId: "call_2",
+      name: "get_task_status",
+      args: { taskId: "run-2" },
+    });
+    await tick(1_000);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // Past the 2s guard the window opens again even without a response event.
+    await tick(1_200);
+    expect(upstream.framesOfType("response.create")).toHaveLength(2);
+    session.dispose();
+  });
+
+  it("clears the dispatch gate as soon as the upstream creates a response", async () => {
+    const { upstream, session } = startSession();
+
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-1" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "get_task_status",
+      args: { taskId: "run-1" },
+    });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
+    await tick();
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    // The upstream acknowledges the dispatch; the gate clears immediately.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-2" } });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-2" } });
+    await emitFunctionCall(upstream, {
+      callId: "call_2",
+      name: "get_task_status",
+      args: { taskId: "run-2" },
+    });
+
+    // No 2s wait: response.created already cleared the gate.
+    expect(upstream.framesOfType("response.create")).toHaveLength(2);
+    session.dispose();
+  });
+});
+
+describe("realtime session upstream error forwarding", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("swallows the cancel-after-done race error", async () => {
+    const { upstream, client, session } = startSession();
+
+    sendUpstream(upstream, {
+      type: "error",
+      error: { type: "invalid_request_error", message: "Response is not active: resp-1" },
+    });
+
+    expect(client.framesOfType("error")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("still forwards unrelated upstream errors", async () => {
+    const { upstream, client, session } = startSession();
+
+    sendUpstream(upstream, {
+      type: "error",
+      error: { type: "server_error", message: "something broke" },
+    });
+
+    expect(client.framesOfType("error")).toHaveLength(1);
+    session.dispose();
+  });
+});
+
 describe("realtime session announcements", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -353,7 +706,13 @@ describe("realtime session announcements", () => {
     await tick(12);
   }
 
-  it("queues the announcement while a response is active and injects it afterwards", async () => {
+  /** Opens an empty speak window so a queued announcement can flush. */
+  async function flushViaWindow(upstream: FakeSocket): Promise<void> {
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-window" } });
+    await tick();
+  }
+
+  it("queues the announcement while a response is active and injects it after the follow-up response", async () => {
     const fixture = startSession();
     const { upstream, session } = fixture;
 
@@ -367,6 +726,16 @@ describe("realtime session announcements", () => {
     sendUpstream(upstream, { type: "response.done", response: { id: "resp-1" } });
     await tick();
 
+    // The follow-up (from spawn_task) owns this window; the announcement waits.
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    expect(upstream.itemsOfKind("message")).toHaveLength(0);
+    expect(session.getPendingAnnouncementCount()).toBe(1);
+
+    // The follow-up response completes; the announcement speaks next.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-2" } });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-2" } });
+    await tick();
+
     const messages = upstream.itemsOfKind("message");
     expect(messages).toHaveLength(1);
     expect((messages[0]!.item as Frame).role).toBe("user");
@@ -375,7 +744,7 @@ describe("realtime session announcements", () => {
     session.dispose();
   });
 
-  it("waits for the user turn to end instead of dropping the announcement", async () => {
+  it("waits for the user turn to end, letting the follow-up speak first", async () => {
     const fixture = startSession();
     const { upstream, session } = fixture;
 
@@ -386,9 +755,21 @@ describe("realtime session announcements", () => {
     expect(upstream.itemsOfKind("message")).toHaveLength(0);
 
     sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
-    sendUpstream(upstream, { type: "response.done", response: { id: "resp-2" } });
     await tick();
 
+    // Only one speak request per window: the follow-up wins, the announcement waits.
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+    expect(upstream.itemsOfKind("message")).toHaveLength(0);
+
+    // The follow-up response completes; the announcement speaks next.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-2" } });
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-2" } });
+    await tick();
+    expect(upstream.itemsOfKind("message")).toHaveLength(1);
+
+    // A following `response.done` must not announce the same turn twice.
+    sendUpstream(upstream, { type: "response.done", response: { id: "resp-3" } });
+    await tick();
     expect(upstream.itemsOfKind("message")).toHaveLength(1);
     session.dispose();
   });
@@ -398,6 +779,7 @@ describe("realtime session announcements", () => {
     const { upstream, session, bridge } = fixture;
 
     await spawnAndFinish(fixture, {});
+    await flushViaWindow(upstream);
     expect(upstream.itemsOfKind("message")).toHaveLength(1);
     const statusCalls = bridge.getTaskStatus.mock.calls.length;
 
@@ -434,6 +816,7 @@ describe("realtime session announcements", () => {
     ] as const) {
       const fixture = startSession();
       await spawnAndFinish(fixture, status as Partial<VoiceTaskStatusResult>);
+      await flushViaWindow(fixture.upstream);
       const messages = fixture.upstream.itemsOfKind("message");
       expect(messages).toHaveLength(1);
       expect(JSON.stringify((messages[0]!.item as Frame).content)).toContain(expected);
@@ -446,8 +829,11 @@ describe("realtime session announcements", () => {
     const { upstream, session } = fixture;
 
     await spawnAndFinish(fixture, {});
+    await flushViaWindow(upstream);
     expect(upstream.itemsOfKind("message")).toHaveLength(1);
 
+    // Let the dispatch gate expire so the retry is not blocked as a race.
+    await tick(2_001);
     sendUpstream(upstream, {
       type: "error",
       error: { type: "response_create_without_input", message: "no input" },

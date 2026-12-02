@@ -190,7 +190,7 @@ describe("voice realtime websocket server", () => {
     expect(session).toMatchObject({
       modalities: ["text", "audio"],
       voice: "chelsie",
-      input_audio_format: "pcm16",
+      input_audio_format: "pcm_f32le",
       output_audio_format: "pcm16",
       input_audio_transcription: { model: "whisper-1" },
       turn_detection: { type: "server_vad" },
@@ -223,7 +223,11 @@ describe("voice realtime websocket server", () => {
     const forwarded = await upstreamQueue.next(
       (message) => message.json?.type === "input_audio_buffer.append",
     );
-    expect(forwarded.json?.audio).toBe("AAAA");
+    // The relay normalizes browser PCM16 to 16 kHz f32le before forwarding.
+    expect(forwarded.json?.format).toBe("pcm_f32le");
+    expect(forwarded.json?.sample_rate_hz).toBe(16000);
+    const bytes = Buffer.from(String(forwarded.json?.audio), "base64");
+    expect(bytes.length).toBe(4);
   });
 
   it("closes the upstream connection when the client disconnects", async () => {

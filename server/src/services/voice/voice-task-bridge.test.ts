@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@paperclipai/db";
 import {
+  createDbVoiceTaskBridgeServices,
   createVoiceTaskBridge,
   executeVoiceTool,
   isTerminalVoiceTaskState,
@@ -9,6 +11,16 @@ import {
   type VoiceBridgeRun,
   type VoiceTaskBridgeServices,
 } from "./voice-task-bridge.js";
+
+const issueServiceMock = vi.hoisted(() => ({ getById: vi.fn() }));
+const authorizationServiceMock = vi.hoisted(() => ({ decide: vi.fn() }));
+
+vi.mock("../issues.js", () => ({
+  issueService: () => issueServiceMock,
+}));
+vi.mock("../authorization.js", () => ({
+  authorizationService: () => authorizationServiceMock,
+}));
 
 const COMPANY_ID = "company-1";
 const USER_ID = "user-1";
@@ -453,5 +465,75 @@ describe("terminal states", () => {
     for (const state of ["queued", "running", "unknown", "weird", null]) {
       expect(isTerminalVoiceTaskState(state)).toBe(false);
     }
+  });
+});
+
+describe("db-backed getIssue authorization", () => {
+  const ISSUE_UUID = "11111111-1111-4111-8111-111111111111";
+
+  beforeEach(() => {
+    issueServiceMock.getById.mockReset();
+    authorizationServiceMock.decide.mockReset();
+  });
+
+  function issueRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: ISSUE_UUID,
+      companyId: COMPANY_ID,
+      identifier: "PAP-12",
+      title: "整理今天的任务",
+      conversationAgentId: null,
+      conversationUserId: null,
+      assigneeAgentId: "agent-1",
+      assigneeUserId: null,
+      status: "in_progress",
+      ...overrides,
+    };
+  }
+
+  function services() {
+    return createDbVoiceTaskBridgeServices({
+      db: {} as Db,
+      companyId: COMPANY_ID,
+      userId: USER_ID,
+    });
+  }
+
+  it("passes status and both assignee fields into the authorization resource", async () => {
+    issueServiceMock.getById.mockResolvedValue(issueRow());
+    authorizationServiceMock.decide.mockResolvedValue({ allowed: true });
+
+    const issue = await services().getIssue(ISSUE_UUID);
+
+    expect(issue).toMatchObject({ id: ISSUE_UUID, assigneeAgentId: "agent-1" });
+    expect(authorizationServiceMock.decide).toHaveBeenCalledWith({
+      actor: { type: "board", userId: USER_ID, source: "session", ignoreInstanceAdmin: true },
+      action: "issue:comment",
+      resource: {
+        type: "issue",
+        companyId: COMPANY_ID,
+        issueId: ISSUE_UUID,
+        status: "in_progress",
+        assigneeAgentId: "agent-1",
+        assigneeUserId: null,
+      },
+    });
+  });
+
+  it("passes a set assignee user through unchanged", async () => {
+    issueServiceMock.getById.mockResolvedValue(issueRow({ assigneeUserId: "user-2" }));
+    authorizationServiceMock.decide.mockResolvedValue({ allowed: true });
+
+    await services().getIssue(ISSUE_UUID);
+
+    expect(authorizationServiceMock.decide).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: expect.objectContaining({
+          status: "in_progress",
+          assigneeAgentId: "agent-1",
+          assigneeUserId: "user-2",
+        }),
+      }),
+    );
   });
 });

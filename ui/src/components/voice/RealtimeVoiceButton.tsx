@@ -12,11 +12,16 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { RealtimeVoicePanel } from "./RealtimeVoicePanel";
 
+// Vite only substitutes a literal `import.meta.env.VITE_X` access; a dynamic
+// `env.VITE_X` on an object leaves the name in the bundle and reads undefined at
+// runtime (the panel then silently never renders). Read the literal here and
+// hand it to the pure predicate, which tests can still call with their own map.
+function readBuildEnv(): Record<string, string | boolean | undefined> {
+  return { VITE_VOICE_REALTIME_ENABLED: import.meta.env.VITE_VOICE_REALTIME_ENABLED };
+}
+
 export function isVoiceRealtimeEnabled(
-  env: Record<string, string | boolean | undefined> = import.meta.env as unknown as Record<
-    string,
-    string | boolean | undefined
-  >,
+  env: Record<string, string | boolean | undefined> = readBuildEnv(),
 ): boolean {
   const value = env.VITE_VOICE_REALTIME_ENABLED;
   if (typeof value === "boolean") return value;

@@ -417,6 +417,13 @@ export class VoiceRealtimeSession {
   private lastResponseDoneAt: number | null = null;
   /** Response id whose late audio must not reach the browser after a barge-in. */
   private cancelledResponseId: string | null = null;
+  /** Last turn that produced a completed reply, used to drop upstream duplicates. */
+  private lastCompletedTurnKey: string | null = null;
+  private lastCompletedTurnAt = 0;
+  /** Set whenever this relay sends response.create (follow-up or announcement). */
+  private lastDispatchAt = 0;
+  /** Responses detected as duplicates of the turn above. */
+  private duplicateResponseIds = new Set<string>();
   private state: VoiceRealtimeSessionState = {
     activeResponseId: null,
     turnState: null,
@@ -544,9 +551,14 @@ export class VoiceRealtimeSession {
     // A barge-in voids the response that was speaking: its late audio and
     // transcript must not reach the browser or poison the echo suppressor.
     const voidedByCancel = this.isCancelledResponseEvent(normalized);
+    // A duplicate upstream response for a turn that already spoke is dropped the
+    // same way; the upstream releases several drafts per turn and we cannot stop
+    // it from generating them, only from being heard twice.
+    const voidedByDuplicate = this.isDuplicateResponseEvent(normalized);
+    const suppressed = voidedByCancel || voidedByDuplicate;
     // Record our own playback before relaying it, so an echoed uplink frame can
     // be matched against what actually went out.
-    if (!voidedByCancel) this.capturePlaybackAudio(normalized);
+    if (!suppressed) this.capturePlaybackAudio(normalized);
     this.trackState(normalized);
     this.handleVoiceEvent(normalized);
 
@@ -561,7 +573,7 @@ export class VoiceRealtimeSession {
       return;
     }
 
-    if (voidedByCancel) return;
+    if (suppressed) return;
 
     this.sendToClient(normalized);
 
@@ -876,7 +888,9 @@ export class VoiceRealtimeSession {
   }
 
   private markResponseDispatched(): void {
-    this.awaitingResponseSince = Date.now();
+    const now = Date.now();
+    this.awaitingResponseSince = now;
+    this.lastDispatchAt = now;
   }
 
   private clearAwaitingResponse(): void {
@@ -1241,6 +1255,46 @@ export class VoiceRealtimeSession {
     }
   }
 
+  /**
+   * `resp-duplex-<session>-<turn>-<hash>` -> `resp-duplex-<session>-<turn>`.
+   * Tool-call responses use `resp_<hash>` and return null (never deduplicated).
+   */
+  private turnKeyOf(responseId: string | null): string | null {
+    if (!responseId || !responseId.startsWith("resp-duplex-")) return null;
+    // The turn is the last all-digit segment before the trailing hex hash; the
+    // session id may itself contain digits and dashes, so anchor on the end.
+    const match = /-(\d+)-[0-9a-f]+$/.exec(responseId);
+    if (!match) return null;
+    // `match[0]` is `-<turn>-<hash>`; keep the `-<turn>` part and drop the hash.
+    const hashSuffixLength = match[0].length - (`-${match[1]}`).length;
+    return responseId.slice(0, responseId.length - hashSuffixLength);
+  }
+
+  /** True when this event belongs to a response already identified as a duplicate. */
+  private isDuplicateResponseEvent(event: RealtimeJsonObject): boolean {
+    if (this.duplicateResponseIds.size === 0) return false;
+    switch (event.type) {
+      case "response.output_audio.delta":
+      case "response.output_audio_transcript.delta":
+      case "response.output_audio.done":
+      case "response.output_audio_transcript.done": {
+        const responseId = nonEmptyString(event.response_id);
+        return responseId !== null && this.duplicateResponseIds.has(responseId);
+      }
+      default:
+        return false;
+    }
+  }
+
+  private rememberDuplicateResponse(responseId: string): void {
+    this.duplicateResponseIds.add(responseId);
+    while (this.duplicateResponseIds.size > 32) {
+      const oldest = this.duplicateResponseIds.values().next();
+      if (oldest.done) break;
+      this.duplicateResponseIds.delete(oldest.value);
+    }
+  }
+
   /** A barge-in voids the reply that was being spoken: do not retry or replay it. */
   private abandonPendingAnnouncement(): void {
     this.pendingAnnouncement = null;
@@ -1331,6 +1385,10 @@ export class VoiceRealtimeSession {
     this.announcementQueue.length = 0;
     this.pendingAnnouncement = null;
     this.cancelledResponseId = null;
+    this.lastCompletedTurnKey = null;
+    this.lastCompletedTurnAt = 0;
+    this.lastDispatchAt = 0;
+    this.duplicateResponseIds.clear();
     this.executedCalls.clear();
     this.announcedTaskIds.clear();
     this.inFlightCalls = 0;
@@ -1381,14 +1439,36 @@ export class VoiceRealtimeSession {
 
     if (event.type === "response.created") {
       const response = asObject(event.response);
-      if (typeof response?.id === "string") this.state.activeResponseId = response.id;
+      const id = nonEmptyString(response?.id) ?? null;
+      if (id !== null) this.state.activeResponseId = id;
+
+      // The upstream can release several drafts for one turn (measured: three
+      // completed responses for a single utterance). Once a turn has spoken, any
+      // later response for the same turn is a duplicate unless we asked for it.
+      const key = this.turnKeyOf(id);
+      const now = Date.now();
+      const recentlyDispatched = now - this.lastDispatchAt < 3000;
+      if (
+        id !== null
+        && key !== null
+        && key === this.lastCompletedTurnKey
+        && now - this.lastCompletedTurnAt < 15_000
+        && !recentlyDispatched
+      ) {
+        this.rememberDuplicateResponse(id);
+        this.logger.info(
+          { companyId: this.companyId, responseId: id, turnKey: key },
+          "voice duplicate response dropped",
+        );
+      }
+
       // One log per upstream response: comparing this count with the
       // `voice speech started` count separates "one utterance split into
       // several turns" from "one turn answered several times".
       this.logger.info(
         {
           companyId: this.companyId,
-          responseId: typeof response?.id === "string" ? response.id : null,
+          responseId: id,
           msSinceSpeechStopped: this.lastSpeechStoppedAt === null
             ? null
             : Date.now() - this.lastSpeechStoppedAt,
@@ -1407,7 +1487,7 @@ export class VoiceRealtimeSession {
 
     if (event.type === "response.done") {
       const response = asObject(event.response);
-      const responseId = typeof response?.id === "string" ? response.id : null;
+      const responseId = nonEmptyString(response?.id) ?? null;
       const status = typeof response?.status === "string" ? response.status : null;
       this.lastResponseDoneAt = Date.now();
       this.logger.info(
@@ -1419,6 +1499,18 @@ export class VoiceRealtimeSession {
         this.cancelledResponseId = null;
       }
       this.clearAwaitingResponse();
+      // A duplicate never becomes the turn's baseline: the reply that already
+      // spoke owns the turn.
+      if (responseId !== null && this.duplicateResponseIds.delete(responseId)) {
+        this.tryFlushFollowUp();
+        this.flushAnnouncements();
+        return;
+      }
+      if (status === "completed") {
+        const key = this.turnKeyOf(responseId);
+        if (key !== null) this.lastCompletedTurnKey = key;
+        this.lastCompletedTurnAt = Date.now();
+      }
       this.tryFlushFollowUp();
       this.flushAnnouncements();
     }

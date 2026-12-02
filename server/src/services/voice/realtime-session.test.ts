@@ -1420,6 +1420,176 @@ describe("realtime session announcements", () => {
   });
 });
 
+describe("realtime session duplicate response suppression", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const appendedAudio = Buffer.from([0x00, 0x00]).toString("base64");
+  const TURN0 = "resp-duplex-2f618b6e-0";
+  const R1 = `${TURN0}-e763b4b7`;
+  const R2 = `${TURN0}-3d8a10a3`;
+
+  function recordingLogger() {
+    return { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  }
+
+  function completeTurn(
+    socket: FakeSocket,
+    responseId: string,
+    status: "completed" | "cancelled" = "completed",
+  ): void {
+    sendUpstream(socket, { type: "response.done", response: { id: responseId, status } });
+  }
+
+  function created(socket: FakeSocket, responseId: string): void {
+    sendUpstream(socket, { type: "response.created", response: { id: responseId } });
+  }
+
+  function speak(socket: FakeSocket, responseId: string): void {
+    sendUpstream(socket, {
+      type: "response.output_audio.delta",
+      response_id: responseId,
+      delta: appendedAudio,
+      sample_rate_hz: 24_000,
+    });
+    sendUpstream(socket, {
+      type: "response.output_audio_transcript.delta",
+      response_id: responseId,
+      delta: "第二份草稿",
+    });
+    sendUpstream(socket, { type: "response.output_audio.done", response_id: responseId });
+    sendUpstream(socket, { type: "response.output_audio_transcript.done", response_id: responseId });
+  }
+
+  it("drops a second response for a turn that already completed", () => {
+    const logger = recordingLogger();
+    const { client, upstream, session } = startSession({ logger });
+
+    completeTurn(upstream, R1);
+    created(upstream, R2);
+    speak(upstream, R2);
+
+    expect(client.framesOfType("response.output_audio.delta")).toHaveLength(0);
+    expect(client.framesOfType("response.output_audio.done")).toHaveLength(0);
+    expect(client.framesOfType("response.output_audio_transcript.delta")).toHaveLength(0);
+    expect(client.framesOfType("response.output_audio_transcript.done")).toHaveLength(0);
+
+    const drop = logger.info.mock.calls.find(
+      (entry: unknown[]) => entry[1] === "voice duplicate response dropped",
+    );
+    expect(drop).toBeDefined();
+    expect(drop![0]).toMatchObject({ companyId: "company-1", responseId: R2, turnKey: TURN0 });
+    session.dispose();
+  });
+
+  it("recovers the duplex window once a dropped duplicate completes", () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, R1);
+    created(upstream, R2);
+    completeTurn(upstream, R2);
+
+    created(upstream, "resp-duplex-2f618b6e-1-3d8a10a3");
+    speak(upstream, "resp-duplex-2f618b6e-1-3d8a10a3");
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe("resp-duplex-2f618b6e-1-3d8a10a3");
+    session.dispose();
+  });
+
+  it("keeps forwarding a response from a different turn", () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, R1);
+    created(upstream, "resp-duplex-2f618b6e-1-3d8a10a3");
+    speak(upstream, "resp-duplex-2f618b6e-1-3d8a10a3");
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe("resp-duplex-2f618b6e-1-3d8a10a3");
+    session.dispose();
+  });
+
+  it("treats ids that differ only in the trailing hash as the same turn", () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, "resp-duplex-sess-7f3a-0-abcdef12");
+    created(upstream, "resp-duplex-sess-7f3a-0-12345678");
+    speak(upstream, "resp-duplex-sess-7f3a-0-12345678");
+
+    expect(client.framesOfType("response.output_audio.delta")).toHaveLength(0);
+    session.dispose();
+  });
+
+  it("never drops the response we asked for with response.create", async () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, R1);
+    // A tool result in the same turn schedules our own follow-up.
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "spawn_task",
+      args: { instruction: "列出今天的任务" },
+    });
+    // Past the observe window, so the relay really sends response.create.
+    await tick(600);
+    expect(upstream.framesOfType("response.create")).toHaveLength(1);
+
+    created(upstream, R2);
+    speak(upstream, R2);
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe(R2);
+    session.dispose();
+  });
+
+  it("does not deduplicate after the 15 s window", async () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, R1);
+    await tick(15_001);
+    created(upstream, R2);
+    speak(upstream, R2);
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe(R2);
+    session.dispose();
+  });
+
+  it("never deduplicates tool-call response ids", () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, "resp_abc123");
+    created(upstream, "resp_def456");
+    speak(upstream, "resp_def456");
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe("resp_def456");
+    session.dispose();
+  });
+
+  it("does not treat a cancelled response as the turn baseline", () => {
+    const { client, upstream, session } = startSession();
+
+    completeTurn(upstream, R1, "cancelled");
+    created(upstream, R2);
+    speak(upstream, R2);
+
+    const deltas = client.framesOfType("response.output_audio.delta");
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]!.response_id).toBe(R2);
+    session.dispose();
+  });
+});
+
 describe("realtime session barge-in cancellation", () => {
   beforeEach(() => {
     vi.useFakeTimers();

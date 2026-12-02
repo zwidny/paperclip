@@ -1979,6 +1979,7 @@ describe("realtime session speaker gate", () => {
   const savedTimeout = process.env.PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS;
   const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
   const savedEcho = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
+  const savedNoiseGate = process.env.PAPERCLIP_VOICE_NOISE_GATE;
 
   const FRAME_SAMPLES = 320;
   const WINDOW_FRAMES = 50;
@@ -1991,6 +1992,10 @@ describe("realtime session speaker gate", () => {
     // blocks and would otherwise rescale or withhold frames.
     process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
     process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "off";
+    // Playback-window burst confirmation merges the first 200 ms into one frame,
+    // which would break the one-append-one-frame assertions below. The gate has
+    // its own block; here only the speaker verdict matters.
+    process.env.PAPERCLIP_VOICE_NOISE_GATE = "0";
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -1999,6 +2004,7 @@ describe("realtime session speaker gate", () => {
     restoreEnv("PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS", savedTimeout);
     restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
     restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedEcho);
+    restoreEnv("PAPERCLIP_VOICE_NOISE_GATE", savedNoiseGate);
   });
 
   function appendFrames(client: FakeSocket, count: number, value = 8000): void {
@@ -2008,6 +2014,18 @@ describe("realtime session speaker gate", () => {
         audio: encodePcm16(new Int16Array(FRAME_SAMPLES).fill(value)),
       }));
     }
+  }
+
+  /**
+   * Opens a playback window: `response.output_audio.delta` sets `lastPlaybackAt`,
+   * and only inside that window does the speaker gate buffer appends.
+   */
+  function enterPlaybackWindow(upstream: FakeSocket): void {
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      delta: encodePcm16(new Int16Array(FRAME_SAMPLES).fill(0)),
+      sample_rate_hz: 24_000,
+    });
   }
 
   function stubSpeaker(pass: boolean) {
@@ -2060,6 +2078,7 @@ describe("realtime session speaker gate", () => {
     const fetchMock = stubSpeaker(true);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
@@ -2090,6 +2109,7 @@ describe("realtime session speaker gate", () => {
     const fetchMock = stubSpeaker(false);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
@@ -2101,20 +2121,27 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("forwards the first rejected window and silences the second", async () => {
-    const fetchMock = stubSpeakerSequence(false, false);
+  it("forwards two rejected windows and silences the third", async () => {
+    const fetchMock = stubSpeakerSequence(false, false, false);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
     expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
 
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
+
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 2);
-    expectSilent(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 3);
+    expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
     session.dispose();
   });
 
@@ -2122,10 +2149,13 @@ describe("realtime session speaker gate", () => {
     const fetchMock = stubSpeakerSequence(false, true, false);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
@@ -2138,22 +2168,29 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("silences every window after two consecutive rejections", async () => {
-    const fetchMock = stubSpeakerSequence(false, false, false);
+  it("silences every window after three consecutive rejections", async () => {
+    const fetchMock = stubSpeakerSequence(false, false, false, false);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 4);
     expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-    expectSilent(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2);
+    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
     expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
+    expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
     session.dispose();
   });
 
@@ -2161,6 +2198,7 @@ describe("realtime session speaker gate", () => {
     const fetchMock = stubSpeaker(true);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES - 1);
     await tick();
 
@@ -2186,6 +2224,7 @@ describe("realtime session speaker gate", () => {
     const fetchMock = stubSpeaker(true);
     const { client, upstream, session } = startSession();
 
+    enterPlaybackWindow(upstream);
     appendFrames(client, 10);
     expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
 
@@ -2207,6 +2246,77 @@ describe("realtime session speaker gate", () => {
     const firstAppendIndex = types.indexOf("input_audio_buffer.append");
     expect(responseCreateIndex).toBeGreaterThanOrEqual(0);
     expect(responseCreateIndex).toBeLessThan(firstAppendIndex);
+    session.dispose();
+  });
+
+  it("forwards appends immediately outside a playback window without verifying", () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    appendFrames(client, 3);
+
+    // No playback has happened yet, so nothing is buffered and no verdict runs:
+    // normal speech must reach the upstream on the same tick it arrives.
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(3);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expectForwarded(upstream, 0, 3, 8000);
+    session.dispose();
+  });
+
+  it("buffers appends inside the playback window and verifies at 50 frames", async () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES - 1);
+    await tick();
+
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    appendFrames(client, 1);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    session.dispose();
+  });
+
+  it("forwards two rejected windows inside the playback window before silencing", async () => {
+    const fetchMock = stubSpeakerSequence(false, false, false);
+    const { client, upstream, session } = startSession();
+
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
+
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
+    session.dispose();
+  });
+
+  it("forwards appends immediately once the playback window has expired", async () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    enterPlaybackWindow(upstream);
+    // Past PLAYBACK_GATE_WINDOW_MS: the reply is over, so the gate stands down.
+    await tick(600);
+    appendFrames(client, 2);
+
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expectForwarded(upstream, 0, 2, 8000);
     session.dispose();
   });
 });

@@ -108,7 +108,7 @@ const SPEAKER_WINDOW_SAMPLES = 16_000;
  * scores for one person swing between 0.79 and 0.10 window to window, so one
  * verdict is not enough evidence of another speaker.
  */
-const SPEAKER_REJECT_STREAK = 2;
+const SPEAKER_REJECT_STREAK = 3;
 const DEFAULT_SPEAKER_TIMEOUT_MS = 800;
 
 /** `PAPERCLIP_VOICE_SPEAKER_URL` empty (the default) disables the speaker gate. */
@@ -1232,7 +1232,10 @@ export class VoiceRealtimeSession {
         // The speaker gate groups appends into 1 s windows, so they cannot be
         // normalized the moment they arrive. Non-append frames (including
         // `response.create`) still go straight through above and below.
-        if (this.speakerGate.enabled) {
+        // Only audio that could interrupt a reply needs a verdict: outside the
+        // playback window the uplink is forwarded immediately, so ordinary
+        // speech is never buffered or judged window by window.
+        if (this.speakerGate.enabled && this.inPlaybackWindow()) {
           this.enqueueUplinkFrame(frame);
           return;
         }
@@ -1318,6 +1321,10 @@ export class VoiceRealtimeSession {
    * the window and forwards each frame with the same verdict. Rejected frames
    * are replaced with silence of the same length rather than dropped, so the
    * upstream VAD still sees a continuous 20 ms frame cadence.
+   *
+   * Only called while {@link inPlaybackWindow} holds: the gate exists to stop a
+   * bystander from talking over the reply, not to judge the owner's normal
+   * speech.
    */
   private enqueueUplinkFrame(frame: RealtimeJsonObject): void {
     // A frame that is already normalized cannot be re-read as PCM16; forward it
@@ -1367,6 +1374,13 @@ export class VoiceRealtimeSession {
           "voice speaker window dispatch failed",
         );
       });
+  }
+
+  /** The gate only matters while a reply could be interrupted; outside that
+   *  window the uplink goes straight through so normal speech is never buffered
+   *  or judged. */
+  private inPlaybackWindow(): boolean {
+    return this.lastPlaybackAt > 0 && Date.now() - this.lastPlaybackAt < PLAYBACK_GATE_WINDOW_MS;
   }
 
   private async dispatchUplinkWindow(frames: Int16Array[]): Promise<void> {

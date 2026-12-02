@@ -126,6 +126,12 @@ function readSpeakerTimeoutMs(): number {
  * `observe` only logs a verdict and never alters the audio; use it to tune the
  * correlation threshold. `off` disables the check entirely.
  */
+/** `PAPERCLIP_VOICE_TOOLS=0` stops the session from advertising task tools. */
+function voiceToolsEnabled(): boolean {
+  const raw = (process.env.PAPERCLIP_VOICE_TOOLS ?? "").trim().toLowerCase();
+  return !(raw === "0" || raw === "off" || raw === "false");
+}
+
 function readEchoSuppressMode(): EchoSuppressorMode {
   const raw = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS?.trim().toLowerCase();
   return raw === "off" || raw === "observe" || raw === "on" ? raw : "on";
@@ -519,7 +525,10 @@ export class VoiceRealtimeSession {
     this.companyId = options.companyId;
     this.issueId = options.issueId?.trim() || null;
     this.taskBridge = options.taskBridge ?? null;
-    this.tools = this.taskBridge
+    // Escape hatch while the upstream tool follow-up loop is being sorted out:
+    // with no tools advertised the model cannot call one, so it cannot enter the
+    // follow-up cycle that re-arms on every interruption.
+    this.tools = this.taskBridge && voiceToolsEnabled()
       ? buildSophonTools({ hasIssue: Boolean(this.issueId) })
       : [];
     this.sophonUrl = options.sophonUrl?.trim() || DEFAULT_SOPHON_REALTIME_URL;

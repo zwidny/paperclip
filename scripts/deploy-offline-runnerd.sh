@@ -205,7 +205,7 @@ if [ "$DRY_RUN" = "1" ]; then
   echo "  [dry-run] ssh ${HOST}: docker compose build server && up -d && health check"
   exit 0
 fi
-ssh -o BatchMode=yes "$HOST" REMOTE_DIR="$REMOTE_DIR" 'bash -s' <<'REMOTE'
+ssh -o BatchMode=yes "$HOST" REMOTE_DIR="$REMOTE_DIR" PAPERCLIP_SKIP_UI_BUILD="${PAPERCLIP_SKIP_UI_BUILD:-}" 'bash -s' <<'REMOTE'
 set -euo pipefail
 cd "$REMOTE_DIR/docker"
 files="-f docker-compose.yml"

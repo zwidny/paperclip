@@ -217,7 +217,9 @@ else
   exit 1
 fi
 docker compose $files build server
-docker compose $files up -d
+# Only recreate the server. `up -d` without --no-deps also recreates llm-proxy on
+# every deploy, which costs minutes and can interrupt other work.
+docker compose $files up -d --no-deps server
 for i in $(seq 1 30); do
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3100/api/health || true)
   if [ "$code" = "200" ]; then echo "    health: 200 after ${i} checks"; exit 0; fi

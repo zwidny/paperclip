@@ -36,6 +36,7 @@ services:
       args:
         APT_FORCE_IPV6: "true"
         VITE_VOICE_REALTIME_ENABLED: "${VITE_VOICE_REALTIME_ENABLED:-false}"
+        PAPERCLIP_SKIP_UI_BUILD: "${PAPERCLIP_SKIP_UI_BUILD:-}"
     # This variant targets hosts that cannot build the Runner in-image, which in
     # practice means self-hosted and white-label deployments. Those should not
     # call home: the announcement feed polls an upstream URL on a timer, and the

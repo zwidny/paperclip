@@ -189,7 +189,14 @@ ARG PAPERCLIP_BUILD_COMMIT=""
 # Vite bakes VITE_* at build time. The voice panel stays off unless a deployment
 # passes this build arg (compose reads VITE_VOICE_REALTIME_ENABLED from the env).
 ARG VITE_VOICE_REALTIME_ENABLED=""
-RUN pnpm --filter @paperclipai/ui build
+# Server-only deploys can skip the (slow) Vite build; a UI change must not set
+# PAPERCLIP_SKIP_UI_BUILD=1.
+ARG PAPERCLIP_SKIP_UI_BUILD=""
+RUN if [ "$PAPERCLIP_SKIP_UI_BUILD" = "1" ]; then \
+      echo "skipping ui build"; \
+    else \
+      pnpm --filter @paperclipai/ui build; \
+    fi
 RUN pnpm --filter @paperclipai/plugin-sdk build
 # The server build runs scripts/write-build-stamp.mjs, which stamps the built
 # commit into dist/build-info.json. The build context has no .git, so the

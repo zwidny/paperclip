@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Mic, MicOff, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { enrollVoiceSpeaker } from "@/api/voiceSessions";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_MIC_SAMPLE_RATE,
@@ -33,6 +34,12 @@ const BARGE_IN_FRAMES = 3;
 const LEVEL_POLL_MS = 100;
 const METER_BARS = 12;
 const MAX_TRANSCRIPT_TURNS = 8;
+/** Voiceprint enrollment records 5 s (250 frames of 20 ms) through the live mic. */
+const ENROLL_SECONDS = 5;
+/** Hard cap from the server contract: 10 s of 20 ms frames. */
+const ENROLL_MAX_FRAMES = 600;
+
+type EnrollState = "idle" | "recording" | "uploading" | "done" | "error";
 
 const STATUS_LABELS: Record<VoiceRealtimeConnectionState, string> = {
   idle: "准备中…",
@@ -80,6 +87,9 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
   const [liveTranscript, setLiveTranscript] = useState("");
   const [toolNote, setToolNote] = useState<string | null>(null);
   const [micSettings, setMicSettings] = useState<MicrophoneSettings | null>(null);
+  const [enrollState, setEnrollState] = useState<EnrollState>("idle");
+  const [enrollSeconds, setEnrollSeconds] = useState(0);
+  const [enrollError, setEnrollError] = useState<string | null>(null);
 
   const clientRef = useRef<VoiceRealtimeClient | null>(null);
   const micRef = useRef<MicrophoneStream | null>(null);
@@ -90,10 +100,83 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
   /** Drop audio that was already in flight when a barge-in cancelled the reply. */
   const cancelGuardUntilRef = useRef(0);
   const onCloseRef = useRef(onClose);
+  const mountedRef = useRef(true);
+  const enrollChunksRef = useRef<string[]>([]);
+  const enrollRecordingRef = useRef(false);
+  const enrollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const enrollStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enrollFinishRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (enrollIntervalRef.current) clearInterval(enrollIntervalRef.current);
+      if (enrollStopRef.current) clearTimeout(enrollStopRef.current);
+      enrollIntervalRef.current = null;
+      enrollStopRef.current = null;
+      enrollRecordingRef.current = false;
+    };
+  }, []);
+
+  const clearEnrollTimers = useCallback(() => {
+    if (enrollIntervalRef.current) clearInterval(enrollIntervalRef.current);
+    if (enrollStopRef.current) clearTimeout(enrollStopRef.current);
+    enrollIntervalRef.current = null;
+    enrollStopRef.current = null;
+  }, []);
+
+  const finishEnroll = useCallback(async () => {
+    if (!enrollRecordingRef.current) return;
+    enrollRecordingRef.current = false;
+    clearEnrollTimers();
+    setEnrollState("uploading");
+    setEnrollSeconds(0);
+    const chunks = enrollChunksRef.current.slice(0, ENROLL_MAX_FRAMES);
+    try {
+      await enrollVoiceSpeaker(companyId, chunks);
+      if (!mountedRef.current) return;
+      setEnrollState("done");
+    } catch (failure) {
+      if (!mountedRef.current) return;
+      setEnrollError(
+        failure instanceof Error && failure.message ? failure.message : "注册失败，请重试",
+      );
+      setEnrollState("error");
+    }
+  }, [clearEnrollTimers, companyId]);
+
+  useEffect(() => {
+    enrollFinishRef.current = () => {
+      void finishEnroll();
+    };
+  }, [finishEnroll]);
+
+  const startEnroll = useCallback(() => {
+    if (enrollRecordingRef.current || enrollState === "uploading") return;
+    // Muted frames are zeroed by the microphone pipeline, so enrolling while muted
+    // would upload silence and register a useless voiceprint.
+    if (muted) {
+      setMuted(false);
+      micRef.current?.setMuted(false);
+    }
+    enrollChunksRef.current = [];
+    enrollRecordingRef.current = true;
+    setEnrollState("recording");
+    setEnrollError(null);
+    setEnrollSeconds(ENROLL_SECONDS);
+    clearEnrollTimers();
+    enrollIntervalRef.current = setInterval(() => {
+      setEnrollSeconds((previous) => Math.max(0, previous - 1));
+    }, 1_000);
+    enrollStopRef.current = setTimeout(() => {
+      void finishEnroll();
+    }, ENROLL_SECONDS * 1_000);
+  }, [clearEnrollTimers, enrollState, finishEnroll, muted]);
 
   const updatePlaying = useCallback((next: boolean) => {
     playingRef.current = next;
@@ -161,6 +244,12 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
       onChunk: (chunk) => {
         micLevelRef.current = chunk.level;
         client.sendAudioFrame(chunk.base64);
+        // Voiceprint enrollment listens to the same browser-processed frames
+        // (AEC/NS/AGC applied) while the conversation keeps streaming upstream.
+        if (enrollRecordingRef.current && enrollChunksRef.current.length < ENROLL_MAX_FRAMES) {
+          enrollChunksRef.current.push(chunk.base64);
+          if (enrollChunksRef.current.length >= ENROLL_MAX_FRAMES) enrollFinishRef.current();
+        }
         // Barge-in: sustained speech while the assistant audio is playing.
         if (chunk.level >= BARGE_IN_LEVEL && playingRef.current) {
           bargeInFramesRef.current += 1;
@@ -246,6 +335,16 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
         : micSettings.echoCancellation
           ? "开"
           : "关";
+  const enrollLabel =
+    enrollState === "recording"
+      ? `录制中 ${enrollSeconds} 秒`
+      : enrollState === "uploading"
+        ? "上传中…"
+        : enrollState === "done"
+          ? "已注册"
+          : enrollState === "error"
+            ? "重新注册"
+            : "注册我的声音";
 
   return (
     <section
@@ -361,6 +460,29 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
         ))}
         {liveTranscript ? (
           <p className="leading-5 text-muted-foreground">{liveTranscript}</p>
+        ) : null}
+      </div>
+
+      <div className="flex items-center gap-2 border-t border-border px-3 py-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="注册我的声音"
+          data-testid="realtime-voice-enroll"
+          disabled={enrollState === "uploading"}
+          onClick={startEnroll}
+        >
+          {enrollState === "uploading" ? <Loader2 className="animate-spin" aria-hidden /> : null}
+          {enrollLabel}
+        </Button>
+        {enrollState === "error" && enrollError ? (
+          <span
+            data-testid="realtime-voice-enroll-error"
+            className="min-w-0 truncate text-xs text-destructive"
+          >
+            {enrollError}
+          </span>
         ) : null}
       </div>
 

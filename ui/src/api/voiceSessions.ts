@@ -16,3 +16,15 @@ export const voiceSessionsApi = {
     return api.get<VoiceSessionNotification | null>(`${base(companyId)}/${encodeURIComponent(sessionId)}/notification`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
   },
 };
+
+/** Enroll this browser's microphone voiceprint so runtime speaker checks see the same audio chain. */
+export async function enrollVoiceSpeaker(
+  companyId: string,
+  audioChunks: string[],
+): Promise<{ ok: boolean; dim?: number }> {
+  return api.post<{ ok: boolean; dim?: number }>(
+    `/companies/${encodeURIComponent(companyId)}/voice-speaker/enroll`,
+    { audioChunks },
+    { signal: AbortSignal.timeout(10_000) },
+  );
+}

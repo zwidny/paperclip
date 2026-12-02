@@ -1,4 +1,5 @@
 import { Router, type Request } from "express";
+import { z } from "zod";
 import type { Db } from "@paperclipai/db";
 import { isUuidLike, startVoiceSessionSchema, voiceCallbackPreferenceSchema, voicePhoneConfigurationSchema, voiceInboundDecisionSchema } from "@paperclipai/shared";
 import { badRequest, forbidden, HttpError, tooManyRequests } from "../errors.js";
@@ -28,6 +29,12 @@ function session(req: Request) {
   if (!isUuidLike(id)) throw badRequest("Invalid voice session id");
   return id;
 }
+/** 5 s of 16 kHz mono PCM16 is 250 frames of 640 bytes; 10 s is the hard cap. */
+export const voiceSpeakerEnrollSchema = z.object({
+  audioChunks: z.array(z.string().min(1)).min(1).max(600),
+});
+const SPEAKER_MIN_BYTES = 32_000;
+const SPEAKER_MAX_BYTES = 320_000;
 export function voiceSessionRoutes(db: Db, service: VoiceSessionService) {
   const router = Router(), settings = instanceSettingsService(db);
   const starts = createInviteRateLimiter({ windowMs: 60_000, maxRequests: 10 });
@@ -64,6 +71,30 @@ export function voiceSessionRoutes(db: Db, service: VoiceSessionService) {
   });
   router.get("/companies/:companyId/voice-sessions/:sessionId/report", async (req, res) => {
     res.json(await service.callDetail(company(req), session(req), caller(req)));
+  });
+  router.post("/companies/:companyId/voice-speaker/enroll", validate(voiceSpeakerEnrollSchema), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    company(req);
+    caller(req);
+    const baseUrl = process.env.PAPERCLIP_VOICE_SPEAKER_URL?.trim();
+    if (!baseUrl) throw new HttpError(503, "Speaker verification is not configured");
+    const { audioChunks } = req.body as z.infer<typeof voiceSpeakerEnrollSchema>;
+    const pcm = Buffer.concat(audioChunks.map((chunk) => Buffer.from(chunk, "base64")));
+    if (pcm.byteLength < SPEAKER_MIN_BYTES) throw badRequest("Record at least one second");
+    if (pcm.byteLength > SPEAKER_MAX_BYTES) throw badRequest("Recording is too long");
+    let upstream: Response;
+    try {
+      upstream = await fetch(`${baseUrl}/enroll`, {
+        method: "POST",
+        body: pcm,
+        headers: { "Content-Type": "application/octet-stream" },
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      throw new HttpError(502, "Speaker service rejected the enrollment");
+    }
+    if (!upstream.ok) throw new HttpError(502, "Speaker service rejected the enrollment");
+    res.json(await upstream.json());
   });
   router.post("/companies/:companyId/voice-sessions", validate(startVoiceSessionSchema), async (req, res) => {
     const companyId = company(req), actor = caller(req);

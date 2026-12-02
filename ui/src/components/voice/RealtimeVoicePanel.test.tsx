@@ -111,6 +111,14 @@ const mocks = vi.hoisted(() => {
   };
 });
 
+const enrollMocks = vi.hoisted(() => ({
+  enrollVoiceSpeaker: vi.fn(async () => ({ ok: true, dim: 192 })),
+}));
+
+vi.mock("@/api/voiceSessions", () => ({
+  enrollVoiceSpeaker: enrollMocks.enrollVoiceSpeaker,
+}));
+
 vi.mock("@/lib/voice-realtime-client", () => ({
   VoiceRealtimeClient: mocks.FakeClient,
 }));
@@ -161,6 +169,8 @@ beforeEach(() => {
   };
   mocks.createMicrophoneStream.mockClear();
   mocks.createPcmPlayer.mockClear();
+  enrollMocks.enrollVoiceSpeaker.mockReset();
+  enrollMocks.enrollVoiceSpeaker.mockResolvedValue({ ok: true, dim: 192 });
 });
 
 afterEach(() => {
@@ -279,6 +289,69 @@ describe("RealtimeVoicePanel", () => {
 
     expect(client.sendAudioFrame).toHaveBeenLastCalledWith("real-mic-frame");
     expect(client.sendAudioFrame).toHaveBeenCalledTimes(1);
+  });
+
+  it("collects voiceprint frames from the live mic without interrupting the upstream stream", async () => {
+    const { container } = renderPanel();
+    await flushMicrophone();
+    const client = mocks.FakeClient.instances[0];
+    const options = mocks.createMicrophoneStream.mock.calls[0][0];
+
+    act(() => button(container, "注册我的声音").click());
+    expect(button(container, "注册我的声音").textContent).toContain("录制中");
+
+    act(() => {
+      for (const base64 of ["frame-1", "frame-2", "frame-3"]) {
+        options.onChunk({ base64, byteLength: 640, level: 0.4 });
+      }
+    });
+
+    expect(client.sendAudioFrame).toHaveBeenCalledTimes(3);
+    expect(client.sendAudioFrame).toHaveBeenNthCalledWith(1, "frame-1");
+    expect(client.sendAudioFrame).toHaveBeenNthCalledWith(3, "frame-3");
+  });
+
+  it("uploads the recorded frames after five seconds and reports success", async () => {
+    vi.useFakeTimers();
+    const { container } = renderPanel();
+    await flushMicrophone();
+    const options = mocks.createMicrophoneStream.mock.calls[0][0];
+
+    act(() => button(container, "注册我的声音").click());
+    act(() => {
+      for (const base64 of ["frame-1", "frame-2", "frame-3"]) {
+        options.onChunk({ base64, byteLength: 640, level: 0.4 });
+      }
+      vi.advanceTimersByTime(5_000);
+    });
+    await flushMicrophone();
+
+    expect(enrollMocks.enrollVoiceSpeaker).toHaveBeenCalledTimes(1);
+    expect(enrollMocks.enrollVoiceSpeaker).toHaveBeenCalledWith("company-1", [
+      "frame-1",
+      "frame-2",
+      "frame-3",
+    ]);
+    expect(button(container, "注册我的声音").textContent).toContain("已注册");
+  });
+
+  it("surfaces an enrollment upload failure", async () => {
+    enrollMocks.enrollVoiceSpeaker.mockRejectedValueOnce(new Error("声纹服务不可用"));
+    vi.useFakeTimers();
+    const { container } = renderPanel();
+    await flushMicrophone();
+    const options = mocks.createMicrophoneStream.mock.calls[0][0];
+
+    act(() => button(container, "注册我的声音").click());
+    act(() => {
+      options.onChunk({ base64: "frame-1", byteLength: 640, level: 0.4 });
+      vi.advanceTimersByTime(5_000);
+    });
+    await flushMicrophone();
+
+    expect(container.querySelector('[data-testid="realtime-voice-enroll-error"]')?.textContent).toContain(
+      "声纹服务不可用",
+    );
   });
 
   it("ignores audio arriving right after a barge-in", async () => {

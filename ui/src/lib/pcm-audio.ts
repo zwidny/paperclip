@@ -216,12 +216,12 @@ export async function createMicrophoneStream(
       // reshape the spectrum enough that the streaming VAD classifies the
       // owner's own speech as noise (measured 3% speech frames vs 76% on the
       // enrolment recording). Level is restored by the relay's input gain.
-      // All three off: AEC, noise suppression and AGC each reshape the spectrum,
-      // and together they pushed the streaming VAD from 76% speech frames on the
-      // enrolment recording down to 22% on live audio (then 3% with all three
-      // on), so the model heard fragments. Echo is handled downstream by the
-      // noise gate and the VAD; level by the relay's 3x input gain.
-      echoCancellation: false,
+      // AEC stays on: without it the model hears its own speaker output and
+      // interrupts itself. Noise suppression and AGC stay off because they reshape
+      // the spectrum and the streaming VAD then reads the owner's speech as noise
+      // (3% speech frames with all three on vs 76% on the enrolment recording).
+      // The VAD threshold is lowered to compensate for what AEC does suppress.
+      echoCancellation: true,
       noiseSuppression: false,
       autoGainControl: false,
     },

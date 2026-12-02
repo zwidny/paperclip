@@ -3741,6 +3741,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                           currentAssigneeValue={currentAssigneeValue}
                           suggestedAssigneeValue={composerSuggestedAssignee}
                           companyId={companyId}
+                          issueId={issueId}
                           assigneeAdapterOverrides={assigneeAdapterOverrides}
                           onPendingAssigneeChange={setPendingComposerAssignee}
                           issueStatus={issueStatus}

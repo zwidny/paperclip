@@ -86,6 +86,7 @@ import { ComposerImageAttachments, type ComposerImageAttachment } from "./Compos
 import { ComposerRunSettingsPicker } from "./ComposerRunSettingsPicker";
 import { TaskChatComposerBar } from "./TaskChatComposerBar";
 import { ComposerAddMenu, ComposerModeChip, ComposerPrivacyChip } from "./ComposerAddMenu";
+import { RealtimeVoiceButton } from "../voice/RealtimeVoiceButton";
 import { supportsComposerModel, type ComposerRunSettings } from "./composer-run-settings";
 import { useCoordinatorPresentation } from "@/components/coordinator/CoordinatorPresentation";
 import type { TFunction } from "i18next";
@@ -166,6 +167,8 @@ interface TaskChatComposerProps {
   agentMap?: ReadonlyMap<string, import("../AgentAvatar").AvatarAgent & { icon?: string | null }>;
   modelAgents?: ReadonlyMap<string, Agent>;
   companyId?: string | null;
+  /** Current conversation issue; the realtime voice button needs it. */
+  issueId?: string | null;
   assigneeAdapterOverrides?: IssueAssigneeAdapterOverrides | null;
   userProfileMap?: ReadonlyMap<
     string,
@@ -371,6 +374,7 @@ export function TaskChatComposer({
   agentMap,
   modelAgents,
   companyId,
+  issueId,
   assigneeAdapterOverrides,
   userProfileMap,
   currentAssigneeValue = "",
@@ -1668,6 +1672,7 @@ export function TaskChatComposer({
             </div>
 
             <div className={cn("ml-auto flex min-w-0 max-w-full items-center gap-2", mobile && !queuedEdit && "flex-1 justify-end")}>
+            {companyId && issueId ? <RealtimeVoiceButton companyId={companyId} issueId={issueId} /> : null}
 
             {(showAssignee || showConversationModel) && !queuedEdit && companyId && modelAgents ? (
               <ComposerRunSettingsPicker

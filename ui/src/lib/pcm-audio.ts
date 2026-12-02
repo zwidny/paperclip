@@ -211,9 +211,14 @@ export async function createMicrophoneStream(
   const stream = await mediaDevices.getUserMedia({
     audio: {
       channelCount: 1,
+      // Keep echo cancellation (speaker leakage would otherwise feed the model
+      // its own voice) but leave noise suppression and AGC off: together they
+      // reshape the spectrum enough that the streaming VAD classifies the
+      // owner's own speech as noise (measured 3% speech frames vs 76% on the
+      // enrolment recording). Level is restored by the relay's input gain.
       echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
+      noiseSuppression: false,
+      autoGainControl: false,
     },
   });
 

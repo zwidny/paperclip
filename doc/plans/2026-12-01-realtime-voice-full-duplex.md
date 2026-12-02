@@ -366,7 +366,68 @@ nginx -t && systemctl reload nginx
 生成的绝对链接（邀请、邮件等），不影响语音的 WS（浏览器用 location 拼）。若要
 一致，把它改成 `https://192.168.1.207:8443`（只能选一个 IP）。
 
-## 14. 验收总表
+## 14. 与真实上游对齐的协议结论（2026-12-02 实测）
+
+来源：118 上 `duplex.py` 源码 + WebSocket probe 实测。
+
+### 14.1 输入音频必须 f32le / 16 kHz
+
+```python
+# duplex.py prepare_append()
+if payload.get("format") != "pcm_f32le" or payload.get("sample_rate_hz") != 16000:
+    raise ValueError("Sophon duplex requires normalized 16 kHz pcm_f32le")
+```
+
+- 官方示例每帧带 `format` / `sample_rate_hz`；relay 原先发 PCM16 且不带字段，靠中间 adapter 猜采样率。
+- 实测同一段 4.5 s 语音：PCM16 无头部 → `speech_started=2` / `response.created=2`（回两遍）；
+  f32le + `sample_rate_hz=16000` → 1 次回复。
+- 结论：relay 在 `normalizeAppendFrame()` 里统一 Int16→Float32 并标注，session 声明
+  `input_audio_format: "pcm_f32le"`（输出仍 `pcm16` / 24 kHz）。
+
+### 14.2 `session.updated` 不可作为状态源
+
+实测只在会话开始推 2 次（`turn_state` 恒 `idle`，`active_response_id` 恒 `null`），之后不再推。
+窗口状态只能靠 `response.created` / `response.done` + `input_audio_buffer.speech_started` /
+`speech_stopped`，再加本地发射闸门。
+
+### 14.3 轮次判定与可调项
+
+```text
+CHECKS = 0.2, 0.35, 0.5, 0.8, 1.3, 2.0   静音秒数，到点问一次 DuplexJev
+THRS   = 0.95, 0.85, 0.7, 0.5, 0.35, 0.25  对应 P(finished) 阈值
+MIN_RELEASE       = 0     判完立刻接话（这是「话中换气被打断」的来源）
+MIN_RELEASE_AFTER = 1.0   仅当用户已说满这么久才应用上面的等待
+```
+
+per-session 可经 `extra_body` 调：`min_release_s`、`min_release_after_s`、`turn_fallback_s`。
+本仓库取 `min_release_s=0.5`、`min_release_after_s=0.8`。
+
+### 14.4 工具续答的归属（更正旧结论）
+
+- 引擎层 `tool_mode="realtime"` **不会**自动续答：118 的 `duplex.py` 仍是
+  `supports_core_resumable_request=False`（`patch_realtime_capabilities.py` 未应用）。
+- 因此直连时必须由客户端显式发 `response.create` —— 与 OpenAI Realtime 官方语义一致
+  （「Adding a function call output does not automatically trigger another model response」）。
+- 官方推荐的分层架构是**网关**：客户端 `session.hello` + `client.tools` →
+  `client.action.request` → `client.action.result`，续答与播报由网关的 delivery runtime 负责
+  （`qwaudio-gateway` `:3101` 已实现，见 `docs/gateway-protocol.zh.md` §5.3）。
+  本仓库当前保留直连 + 窗口/闸门；若要统一到官方语义，整体迁到网关而不是继续补引擎。
+
+### 14.5 安全窗口与发射闸门
+
+```text
+canSpeak() = 未终结 && !userTurnActive && inFlightCalls === 0
+             && activeResponseId === null && turnState ∈ {null, "idle"}
+             && 不在 awaitingResponse 的 2 s 闸门内
+
+工具续答   pendingFollowUp 单值（一轮多个结果合并一次）
+           200 ms 重试，5 s 上限，超时丢弃并 warn
+发射闸门   每次 response.create 后记 awaitingResponseSince
+           response.created / response.done 清除；2 s 超时放行
+播报       复用同一窗口；一次只说一件事（续答优先，公告等下一窗口）
+```
+
+## 15. 验收总表
 
 | Phase | 验收 |
 | --- | --- |

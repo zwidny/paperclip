@@ -418,6 +418,7 @@ export class VoiceRealtimeSession {
   /** Decoded 16 kHz PCM16 frames waiting for a 300 ms verification window. */
   private uplinkWindowFrames: Int16Array[] = [];
   private uplinkWindowSamples = 0;
+  private speakerGateDebugAppends = 0;
   /** Serializes window verification so frames leave in order. */
   private uplinkChain: Promise<void> = Promise.resolve();
 
@@ -1309,6 +1310,23 @@ export class VoiceRealtimeSession {
       return;
     }
 
+    if (this.speakerGateDebugAppends < 8) {
+      this.speakerGateDebugAppends += 1;
+      let nonZero = 0;
+      for (let i = 0; i < pcm16.length; i += 1) if (pcm16[i] !== 0) nonZero += 1;
+      this.logger.info(
+        {
+          companyId: this.companyId,
+          samples: pcm16.length,
+          nonZero,
+          audioChars: String(frame.audio).length,
+          prefix: String(frame.audio).slice(0, 24),
+          format: frame.format ?? null,
+          rate: frame.sample_rate_hz ?? null,
+        },
+        "voice speaker append",
+      );
+    }
     this.uplinkWindowFrames.push(pcm16);
     this.uplinkWindowSamples += pcm16.length;
     if (this.uplinkWindowSamples < SPEAKER_WINDOW_SAMPLES) return;

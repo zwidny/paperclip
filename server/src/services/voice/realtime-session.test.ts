@@ -2031,6 +2031,12 @@ describe("realtime session speaker gate", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://paperclip-speaker:8009/verify");
     expect((init.body as Buffer).byteLength).toBe(4_800 * 2);
+    // The body must carry the actual samples, not zeros: a silent verify body
+    // would reject every window.
+    const bodyBytes = init.body as Buffer;
+    const bodySamples = new Int16Array(bodyBytes.buffer, bodyBytes.byteOffset, bodyBytes.byteLength / 2);
+    expect(bodySamples[0]).toBe(8000);
+    expect(bodySamples[bodySamples.length - 1]).toBe(8000);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
     expect(appends).toHaveLength(WINDOW_FRAMES);

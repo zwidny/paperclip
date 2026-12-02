@@ -28,6 +28,9 @@ export interface SpeakerVerification {
   pass: boolean;
   /** Similarity score from the service, or null when it was not available. */
   score: number | null;
+  /** false → the window carried no speech (mouse, keys, footsteps). Non-speech
+   *  has no meaning and must never interrupt a reply, whatever `pass` says. */
+  speech: boolean;
 }
 
 /** True when `raw` is a non-empty string `new URL()` accepts. */
@@ -67,12 +70,13 @@ export class SpeakerGate {
   /**
    * true → forward the window; false → replace it with silence.
    * Fails open (true) on timeout/network/parse errors: a broken verification
-   * service must not make the microphone unusable.
+   * service must not make the microphone unusable. `speech` defaults to true so
+   * an older service that does not report it keeps the old behaviour.
    */
   async verify(pcm16: Int16Array): Promise<SpeakerVerification> {
-    if (!this.baseUrl) return { pass: true, score: null };
+    if (!this.baseUrl) return { pass: true, score: null, speech: true };
     // An empty buffer carries no voice to judge and would only waste a request.
-    if (pcm16.length === 0) return { pass: true, score: null };
+    if (pcm16.length === 0) return { pass: true, score: null, speech: true };
 
     // Copy the samples. `Buffer.from(arrayBuffer, ...)` is a *view* over the
     // window's memory; the request reads it asynchronously, and a view over an
@@ -91,7 +95,7 @@ export class SpeakerGate {
       });
     } catch (error) {
       this.warn({ err: error }, "voice speaker verification request failed; failing open");
-      return { pass: true, score: null };
+      return { pass: true, score: null, speech: true };
     }
 
     if (!response.ok) {
@@ -99,7 +103,7 @@ export class SpeakerGate {
         { status: response.status },
         "voice speaker verification returned a non-2xx status; failing open",
       );
-      return { pass: true, score: null };
+      return { pass: true, score: null, speech: true };
     }
 
     let payload: unknown;
@@ -107,7 +111,7 @@ export class SpeakerGate {
       payload = await response.json();
     } catch (error) {
       this.warn({ err: error }, "voice speaker verification returned invalid JSON; failing open");
-      return { pass: true, score: null };
+      return { pass: true, score: null, speech: true };
     }
 
     const pass = (payload as { pass?: unknown } | null)?.pass;
@@ -116,10 +120,17 @@ export class SpeakerGate {
         { payload },
         "voice speaker verification returned no boolean `pass`; failing open",
       );
-      return { pass: true, score: null };
+      return { pass: true, score: null, speech: true };
     }
     const rawScore = (payload as { score?: unknown }).score;
-    return { pass, score: typeof rawScore === "number" ? rawScore : null };
+    // A service that predates the VAD field reports no `speech`; treat the
+    // window as speech so the old pass-only behaviour is preserved.
+    const rawSpeech = (payload as { speech?: unknown }).speech;
+    return {
+      pass,
+      score: typeof rawScore === "number" ? rawScore : null,
+      speech: typeof rawSpeech === "boolean" ? rawSpeech : true,
+    };
   }
 
   /** Emits at most one warning per throttle window, regardless of how many

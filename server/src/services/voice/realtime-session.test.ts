@@ -2054,6 +2054,28 @@ describe("realtime session speaker gate", () => {
     return fetchMock;
   }
 
+  /** One `{ pass, speech }` verdict per 1 s window; the last repeats. */
+  function stubSpeakerVerdicts(
+    ...verdicts: Array<{ pass: boolean; speech: boolean }>
+  ) {
+    let call = 0;
+    const fetchMock = vi.fn(async () => {
+      const verdict = verdicts[Math.min(call, verdicts.length - 1)]!;
+      call += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          pass: verdict.pass,
+          speech: verdict.speech,
+          score: verdict.pass ? 1 : 0.1,
+        }),
+      } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
   function expectForwarded(upstream: FakeSocket, start: number, end: number, value: number): void {
     const appends = upstream.framesOfType("input_audio_buffer.append");
     for (let index = start; index < end; index += 1) {
@@ -2190,6 +2212,48 @@ describe("realtime session speaker gate", () => {
     expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
     expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
     expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
+    expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
+    session.dispose();
+  });
+
+  it("silences a non-speech window inside the playback window even when it passes", async () => {
+    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: false });
+    const { client, upstream, session } = startSession();
+
+    enterPlaybackWindow(upstream);
+    appendFrames(client, WINDOW_FRAMES);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    // Mouse/keyboard noise "matches" nobody meaningfully: it must never barge in.
+    expectSilent(upstream, 0, WINDOW_FRAMES);
+    session.dispose();
+  });
+
+  it("does not count a non-speech window toward the reject streak", async () => {
+    const fetchMock = stubSpeakerVerdicts(
+      { pass: true, speech: false },
+      { pass: false, speech: true },
+      { pass: false, speech: true },
+      { pass: false, speech: true },
+    );
+    const { client, upstream, session } = startSession();
+
+    for (let window = 0; window < 4; window += 1) {
+      enterPlaybackWindow(upstream);
+      appendFrames(client, WINDOW_FRAMES);
+      await tick();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // Non-speech never interrupts and never resets the streak.
+    expectSilent(upstream, 0, WINDOW_FRAMES);
+    // The streak starts at 0 on the first speech window, so the first two
+    // speech rejections are still forwarded.
+    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
+    expectForwarded(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3, 8000);
+    // The third consecutive speech rejection silences.
     expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
     session.dispose();
   });

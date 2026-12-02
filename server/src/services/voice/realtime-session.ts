@@ -1401,13 +1401,17 @@ export class VoiceRealtimeSession {
         "voice speaker window body",
       );
     }
-    const { pass } = await this.speakerGate.verify(merged);
+    const { pass, speech } = await this.speakerGate.verify(merged);
     if (this.finalized) return;
     // Wide in, strict out: forward a lone rejected window unchanged so a noisy
     // score does not slice the owner's speech, and only silence once the gate
     // has rejected enough windows in a row to indicate another speaker.
     let forward = true;
-    if (pass) {
+    if (!speech) {
+      // Non-speech (mouse, keyboard, footsteps) has no meaning and must never
+      // barge in. It does not affect the speaker streak.
+      forward = false;
+    } else if (pass) {
       this.speakerRejectStreak = 0;
     } else {
       this.speakerRejectStreak += 1;

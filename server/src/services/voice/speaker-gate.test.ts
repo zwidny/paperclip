@@ -25,6 +25,7 @@ describe("SpeakerGate", () => {
     await expect(gate.verify(new Int16Array(320))).resolves.toEqual({
       pass: true,
       score: null,
+      speech: true,
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -36,7 +37,7 @@ describe("SpeakerGate", () => {
     const gate = new SpeakerGate({ url: "http://paperclip-speaker:8009" });
     const pcm16 = new Int16Array(4_800).fill(1234);
 
-    await expect(gate.verify(pcm16)).resolves.toEqual({ pass: false, score: 0.1 });
+    await expect(gate.verify(pcm16)).resolves.toEqual({ pass: false, score: 0.1, speech: true });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
@@ -64,10 +65,12 @@ describe("SpeakerGate", () => {
     await expect(gate.verify(new Int16Array(320))).resolves.toEqual({
       pass: true,
       score: null,
+      speech: true,
     });
     await expect(gate.verify(new Int16Array(320))).resolves.toEqual({
       pass: true,
       score: null,
+      speech: true,
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -94,6 +97,7 @@ describe("SpeakerGate", () => {
     await expect(gate.verify(new Int16Array(320))).resolves.toEqual({
       pass: true,
       score: null,
+      speech: true,
     });
     expect(warn).toHaveBeenCalledTimes(1);
   });
@@ -113,6 +117,48 @@ describe("SpeakerGate", () => {
     await expect(gate.verify(new Int16Array(320))).resolves.toEqual({
       pass: true,
       score: null,
+      speech: true,
+    });
+  });
+
+  it("forwards a non-speech verdict from the service", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ speech: false, pass: true, score: 0.486, threshold: 0.4 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const gate = new SpeakerGate({ url: "http://paperclip-speaker:8009" });
+
+    await expect(gate.verify(new Int16Array(4_800))).resolves.toEqual({
+      pass: true,
+      score: 0.486,
+      speech: false,
+    });
+  });
+
+  it("treats a missing speech field as speech for older services", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ pass: true, score: 0.6 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const gate = new SpeakerGate({ url: "http://paperclip-speaker:8009" });
+
+    await expect(gate.verify(new Int16Array(4_800))).resolves.toEqual({
+      pass: true,
+      score: 0.6,
+      speech: true,
+    });
+  });
+
+  it("treats a non-boolean speech field as speech", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ speech: "no", pass: false, score: 0.1 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const gate = new SpeakerGate({ url: "http://paperclip-speaker:8009" });
+
+    await expect(gate.verify(new Int16Array(4_800))).resolves.toEqual({
+      pass: false,
+      score: 0.1,
+      speech: true,
     });
   });
 });

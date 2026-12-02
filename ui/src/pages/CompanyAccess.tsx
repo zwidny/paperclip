@@ -709,6 +709,11 @@ type VoiceEnrollState = "idle" | "recording" | "uploading" | "done" | "error";
  * member role/status form: a successful upload is the save. The microphone is
  * only alive while this section is mounted, so closing the dialog releases it.
  */
+/** Spoken text for enrolment: covers common vowels, sibilants and numerals so
+ *  five seconds carry enough phonetic variety for the embedding. */
+const VOICE_ENROLLMENT_PROMPT =
+  "你好小满，我是这个账号的主人。今天天气不错，一二三四五六七八九十，请记住我的声音。";
+
 function VoiceEnrollmentSection({ companyId }: { companyId: string }) {
   const [state, setState] = useState<VoiceEnrollState>("idle");
   const [secondsLeft, setSecondsLeft] = useState(ENROLL_SECONDS);
@@ -824,6 +829,12 @@ function VoiceEnrollmentSection({ companyId }: { companyId: string }) {
       <div className="text-sm font-medium">声音（声纹）</div>
       <p className="text-sm text-muted-foreground">
         录制 5 秒，用于语音对话时只识别你的声音。
+      </p>
+      <p
+        className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm leading-6"
+        data-testid="voice-enroll-prompt"
+      >
+        请照着念：{VOICE_ENROLLMENT_PROMPT}
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Button

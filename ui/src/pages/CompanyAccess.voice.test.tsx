@@ -230,7 +230,7 @@ describe("CompanyAccess voice enrollment", () => {
     vi.clearAllMocks();
   });
 
-  it("shows the voice enrollment control in the member edit dialog", async () => {
+  it("shows the prompt to read and the voice enrollment control", async () => {
     const root = await renderPage(container);
     await openEditDialog(container);
 

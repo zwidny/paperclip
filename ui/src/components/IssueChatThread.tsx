@@ -283,6 +283,7 @@ import { CommentAttributionChip } from "./CommentAttributionChip";
 import { resolveCommentAttribution } from "../lib/comment-attribution";
 import { useBrandName, useTranslation, i18n as i18nInstance } from "../i18n";
 import { safeExternalHttpUrl } from "../lib/safe-url";
+import { RealtimeVoiceButton } from "./voice/RealtimeVoiceButton";
 
 interface IssueChatMessageContext {
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
@@ -7073,6 +7074,7 @@ export function IssueChatThread({
               data-testid="issue-chat-composer-dock"
               className="sticky bottom-(--sz-calc-8) z-20 space-y-2 bg-gradient-to-t from-background via-background/95 to-background/0 pt-6"
             >
+              <RealtimeVoiceButton companyId={companyId} issueId={issueId} />
               <IssueChatComposer
                 ref={composerRef}
                 onSend={sendComposerComment}

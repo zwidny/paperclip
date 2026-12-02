@@ -90,6 +90,35 @@ function readEchoSuppressMode(): EchoSuppressorMode {
   return raw === "off" || raw === "observe" || raw === "on" ? raw : "observe";
 }
 
+/**
+ * Default uplink noise gate, in RMS of the normalized f32 signal (~ -42 dBFS).
+ * Sits above typical room noise / faint speaker leakage and well below the RMS
+ * of real speech (usually >= 0.05).
+ */
+const DEFAULT_NOISE_GATE_RMS = 0.008;
+
+/**
+ * `PAPERCLIP_VOICE_NOISE_GATE` toggles the uplink noise gate. Default is on;
+ * only an explicit `0` / `off` / `false` disables it.
+ */
+function readNoiseGateEnabled(): boolean {
+  const raw = process.env.PAPERCLIP_VOICE_NOISE_GATE?.trim().toLowerCase();
+  if (!raw) return true;
+  return !(raw === "0" || raw === "off" || raw === "false");
+}
+
+/**
+ * `PAPERCLIP_VOICE_NOISE_GATE_RMS` must be a positive finite RMS level.
+ * Anything else falls back to {@link DEFAULT_NOISE_GATE_RMS}.
+ */
+function readNoiseGateRms(): number {
+  const raw = process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS?.trim();
+  if (!raw) return DEFAULT_NOISE_GATE_RMS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_NOISE_GATE_RMS;
+  return value;
+}
+
 /** `PAPERCLIP_VOICE_ECHO_THRESHOLD` must be a correlation in [0, 1]. */
 function readEchoThreshold(): number {
   const raw = process.env.PAPERCLIP_VOICE_ECHO_THRESHOLD?.trim();
@@ -312,6 +341,12 @@ export class VoiceRealtimeSession {
   private segmentFrames = 0;
   /** Duration of the last completed segment; set on speech_stopped. */
   private lastSegmentMs: number | null = null;
+  /** Uplink frames the noise gate zeroed in the current segment. */
+  private gateFrames = 0;
+  /** Uplink frames the noise gate inspected in the current segment. */
+  private gateTotalFrames = 0;
+  private readonly noiseGateEnabled: boolean;
+  private readonly noiseGateRms: number;
   private lastSpeechStoppedAt: number | null = null;
   private lastResponseDoneAt: number | null = null;
   /** Response id whose late audio must not reach the browser after a barge-in. */
@@ -343,6 +378,8 @@ export class VoiceRealtimeSession {
     this.announcementRetryMs = options.announcementRetryMs ?? DEFAULT_ANNOUNCEMENT_RETRY_MS;
     this.toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     this.logger = options.logger ?? serverLogger;
+    this.noiseGateEnabled = readNoiseGateEnabled();
+    this.noiseGateRms = readNoiseGateRms();
     this.echoSuppressor = new EchoSuppressor({
       mode: readEchoSuppressMode(),
       threshold: readEchoThreshold(),
@@ -477,6 +514,11 @@ export class VoiceRealtimeSession {
         this.userTurnActive = true;
         this.segmentStartedAt = Date.now();
         this.segmentFrames = 0;
+        // The gate counters are reset here rather than on speech_stopped: the
+        // upstream can emit speech_stopped more than once for one segment, and
+        // counting from speech_started keeps the reported numbers per segment.
+        this.gateFrames = 0;
+        this.gateTotalFrames = 0;
         this.logger.info(
           {
             companyId: this.companyId,
@@ -500,7 +542,13 @@ export class VoiceRealtimeSession {
         this.segmentStartedAt = null;
         this.lastSpeechStoppedAt = Date.now();
         this.logger.info(
-          { companyId: this.companyId, segmentMs, frames: this.segmentFrames },
+          {
+            companyId: this.companyId,
+            segmentMs,
+            frames: this.segmentFrames,
+            gatedFrames: this.gateFrames,
+            gateTotal: this.gateTotalFrames,
+          },
           "voice speech stopped",
         );
         this.tryFlushFollowUp();
@@ -934,6 +982,27 @@ export class VoiceRealtimeSession {
     const pcm16 = new Int16Array(sampleCount);
     for (let index = 0; index < sampleCount; index += 1) {
       pcm16[index] = bytes.readInt16LE(index * 2);
+    }
+
+    // Noise gate. This is not a VAD replacement: it only zeroes frames whose
+    // energy is below the human-speech floor — room noise, faint speaker
+    // leakage, AGC-boosted hiss — so the upstream duplex engine stops reading
+    // them as a barge-in. Real speech (RMS usually >= 0.05) and genuine
+    // interruptions are far above the threshold and pass untouched.
+    // Gated frames reach the echo suppressor as silence, which its energy floor
+    // already skips, so no special handling is needed there.
+    this.gateTotalFrames += 1;
+    if (this.noiseGateEnabled) {
+      let sumSquares = 0;
+      for (let index = 0; index < sampleCount; index += 1) {
+        const normalized = pcm16[index] / 32768;
+        sumSquares += normalized * normalized;
+      }
+      const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
+      if (rms < this.noiseGateRms) {
+        pcm16.fill(0);
+        this.gateFrames += 1;
+      }
     }
 
     // Echo check runs on the raw PCM16, before the f32le conversion: a frame

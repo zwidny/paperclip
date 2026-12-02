@@ -269,6 +269,85 @@ describe("realtime session input normalization", () => {
   });
 });
 
+describe("realtime session uplink noise gate", () => {
+  const savedGate = process.env.PAPERCLIP_VOICE_NOISE_GATE;
+  const savedGateRms = process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    delete process.env.PAPERCLIP_VOICE_NOISE_GATE;
+    delete process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreEnv("PAPERCLIP_VOICE_NOISE_GATE", savedGate);
+    restoreEnv("PAPERCLIP_VOICE_NOISE_GATE_RMS", savedGateRms);
+  });
+
+  function appendPcm16(client: FakeSocket, pcm: Int16Array): void {
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+  }
+
+  it("zeroes a low-energy frame before forwarding it upstream", () => {
+    const { client, upstream, session } = startSession();
+
+    appendPcm16(client, new Int16Array(320).fill(20));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(appends[0]!.format).toBe("pcm_f32le");
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(forwarded).toHaveLength(320);
+    expect(Array.from(forwarded).every((sample) => sample === 0)).toBe(true);
+    session.dispose();
+  });
+
+  it("forwards a normal speech-level frame sample for sample", () => {
+    const { client, upstream, session } = startSession();
+
+    appendPcm16(client, new Int16Array(320).fill(8000));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(forwarded).toHaveLength(320);
+    expect(Array.from(forwarded).every((sample) => sample === 8000 / 32768)).toBe(true);
+    session.dispose();
+  });
+
+  it("forwards low-energy frames unchanged when the gate is disabled", () => {
+    process.env.PAPERCLIP_VOICE_NOISE_GATE = "0";
+    const { client, upstream, session } = startSession();
+
+    const pcm = new Int16Array(320).fill(20);
+    appendPcm16(client, pcm);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded)).toEqual(Array.from(pcm, (sample) => sample / 32768));
+    session.dispose();
+  });
+
+  it("reports gated and total frame counts on speech_stopped", () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { client, upstream, session } = startSession({ logger });
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    for (let index = 0; index < 5; index += 1) appendPcm16(client, new Int16Array(320).fill(20));
+    for (let index = 0; index < 3; index += 1) appendPcm16(client, new Int16Array(320).fill(8000));
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+
+    const call = logger.info.mock.calls.find((entry: unknown[]) => entry[1] === "voice speech stopped");
+    expect(call).toBeDefined();
+    expect(call![0]).toMatchObject({ frames: 8, gatedFrames: 5, gateTotal: 8 });
+    session.dispose();
+  });
+});
+
 describe("realtime session turn diagnostics", () => {
   beforeEach(() => {
     vi.useFakeTimers();

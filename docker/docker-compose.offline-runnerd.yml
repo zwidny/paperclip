@@ -54,4 +54,7 @@ services:
       # disables the gate; the service joins the same compose network.
       PAPERCLIP_VOICE_SPEAKER_URL: "${PAPERCLIP_VOICE_SPEAKER_URL:-}"
       PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS: "${PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS:-800}"
+      # `0` stops the session from advertising task tools. Set it when the
+      # upstream tool follow-up loop must not be reachable.
+      PAPERCLIP_VOICE_TOOLS: "${PAPERCLIP_VOICE_TOOLS:-1}"
       DO_NOT_TRACK: "${DO_NOT_TRACK:-1}"

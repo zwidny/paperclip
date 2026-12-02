@@ -348,6 +348,124 @@ describe("realtime session uplink noise gate", () => {
   });
 });
 
+describe("realtime session playback-window noise gate", () => {
+  const savedEcho = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
+  const savedGateRms = process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
+  const savedPlaybackRms = process.env.PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Isolate the gate: the echo suppressor is covered by its own block.
+    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "off";
+    delete process.env.PAPERCLIP_VOICE_NOISE_GATE_RMS;
+    delete process.env.PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedEcho);
+    restoreEnv("PAPERCLIP_VOICE_NOISE_GATE_RMS", savedGateRms);
+    restoreEnv("PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS", savedPlaybackRms);
+  });
+
+  function appendPcm16(client: FakeSocket, pcm: Int16Array): void {
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+  }
+
+  /** Emits assistant playback audio, which opens the elevated gate window. */
+  function playClip(upstream: FakeSocket): void {
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      delta: encodePcm16(new Int16Array(2_400).fill(1_200)),
+      sample_rate_hz: 24_000,
+    });
+  }
+
+  it("gates leakage-level frames during playback and forwards them after the window", () => {
+    const { client, upstream, session } = startSession();
+    playClip(upstream);
+
+    // RMS ≈ 0.015: above the idle gate (0.008) but below the playback gate.
+    const leakage = new Int16Array(320).fill(490);
+    appendPcm16(client, leakage);
+
+    let appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const gated = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(gated).every((sample) => sample === 0)).toBe(true);
+
+    vi.advanceTimersByTime(2_000);
+    appendPcm16(client, leakage);
+
+    appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(2);
+    expect(Array.from(decodeF32le(String(appends[1]!.audio)))).toEqual(
+      Array.from(leakage, (sample) => sample / 32768),
+    );
+    session.dispose();
+  });
+
+  it("still forwards a close-talk barge-in during playback", () => {
+    const { client, upstream, session } = startSession();
+    playClip(upstream);
+
+    // RMS ≈ 0.2: a real interruption must reach the upstream.
+    const bargeIn = new Int16Array(320).fill(6_500);
+    appendPcm16(client, bargeIn);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(Array.from(decodeF32le(String(appends[0]!.audio)))).toEqual(
+      Array.from(bargeIn, (sample) => sample / 32768),
+    );
+    session.dispose();
+  });
+
+  it("keeps the idle threshold outside any playback window", () => {
+    const { client, upstream, session } = startSession();
+
+    // RMS ≈ 0.005 → gated at the idle threshold.
+    appendPcm16(client, new Int16Array(320).fill(164));
+    // RMS ≈ 0.012 → above the idle threshold, forwarded.
+    appendPcm16(client, new Int16Array(320).fill(393));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(2);
+    expect(Array.from(decodeF32le(String(appends[0]!.audio))).every((sample) => sample === 0))
+      .toBe(true);
+    expect(Array.from(decodeF32le(String(appends[1]!.audio))).every((sample) => sample === 393 / 32768))
+      .toBe(true);
+    session.dispose();
+  });
+
+  it("reports gatedPlaybackFrames on speech_stopped and resets the counter", () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const { client, upstream, session } = startSession({ logger });
+
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    playClip(upstream);
+    appendPcm16(client, new Int16Array(320).fill(490));
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+
+    const stops = logger.info.mock.calls.filter(
+      (entry: unknown[]) => entry[1] === "voice speech stopped",
+    );
+    expect(stops).toHaveLength(1);
+    expect(stops[0]![0]).toMatchObject({ frames: 1, gatedFrames: 1, gatedPlaybackFrames: 1 });
+
+    // The next segment starts from zero.
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
+    const stopsAfter = logger.info.mock.calls.filter(
+      (entry: unknown[]) => entry[1] === "voice speech stopped",
+    );
+    expect(stopsAfter[1]![0]).toMatchObject({ gatedPlaybackFrames: 0 });
+    session.dispose();
+  });
+});
+
 describe("realtime session turn diagnostics", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1378,8 +1496,7 @@ describe("realtime session echo suppression", () => {
     return frame;
   }
 
-  it("zeroes an append that matches the audio just played", () => {
-    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "on";
+  it("zeroes an append that matches the audio just played by default", () => {
     const { client, upstream, session } = startSession();
 
     const echo = playAndBuildEcho(client, upstream);
@@ -1416,7 +1533,8 @@ describe("realtime session echo suppression", () => {
     session.dispose();
   });
 
-  it("forwards everything unchanged in the default observe mode", () => {
+  it("forwards everything unchanged in observe mode", () => {
+    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "observe";
     const { client, upstream, session } = startSession();
 
     const echo = playAndBuildEcho(client, upstream);

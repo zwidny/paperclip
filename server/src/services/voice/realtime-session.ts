@@ -82,12 +82,16 @@ const DEFAULT_PLAYBACK_SAMPLE_RATE = 24_000;
 const DEFAULT_UPLINK_SAMPLE_RATE = 16_000;
 
 /**
- * `PAPERCLIP_VOICE_ECHO_SUPPRESS` selects the echo policy. The default is
- * `observe`, which only logs a verdict and never alters the audio.
+ * `PAPERCLIP_VOICE_ECHO_SUPPRESS` selects the echo policy. The default is `on`:
+ * measured speaker leakage on the uplink correlates strongly with the playback
+ * waveform, and the noise gate alone lets the louder leakage through, so the
+ * upstream duplex engine reads it as a barge-in and re-speaks the reply.
+ * `observe` only logs a verdict and never alters the audio; use it to tune the
+ * correlation threshold. `off` disables the check entirely.
  */
 function readEchoSuppressMode(): EchoSuppressorMode {
   const raw = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS?.trim().toLowerCase();
-  return raw === "off" || raw === "observe" || raw === "on" ? raw : "observe";
+  return raw === "off" || raw === "observe" || raw === "on" ? raw : "on";
 }
 
 /**
@@ -96,6 +100,16 @@ function readEchoSuppressMode(): EchoSuppressorMode {
  * of real speech (usually >= 0.05).
  */
 const DEFAULT_NOISE_GATE_RMS = 0.008;
+
+/**
+ * During/just after playback only a close-talk barge-in should pass; speaker
+ * leakage and room noise sit below this, and passing them makes Sophon think
+ * the user barged in and re-speak the reply.
+ */
+const DEFAULT_NOISE_GATE_PLAYBACK_RMS = 0.02;
+
+/** How long after the last playback frame the elevated gate still applies. */
+const PLAYBACK_GATE_WINDOW_MS = 1_500;
 
 /**
  * `PAPERCLIP_VOICE_NOISE_GATE` toggles the uplink noise gate. Default is on;
@@ -116,6 +130,18 @@ function readNoiseGateRms(): number {
   if (!raw) return DEFAULT_NOISE_GATE_RMS;
   const value = Number(raw);
   if (!Number.isFinite(value) || value <= 0) return DEFAULT_NOISE_GATE_RMS;
+  return value;
+}
+
+/**
+ * `PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS` must be a positive finite RMS level.
+ * Anything else falls back to {@link DEFAULT_NOISE_GATE_PLAYBACK_RMS}.
+ */
+function readNoiseGatePlaybackRms(): number {
+  const raw = process.env.PAPERCLIP_VOICE_NOISE_GATE_PLAYBACK_RMS?.trim();
+  if (!raw) return DEFAULT_NOISE_GATE_PLAYBACK_RMS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_NOISE_GATE_PLAYBACK_RMS;
   return value;
 }
 
@@ -345,8 +371,17 @@ export class VoiceRealtimeSession {
   private gateFrames = 0;
   /** Uplink frames the noise gate inspected in the current segment. */
   private gateTotalFrames = 0;
+  /** Uplink frames zeroed while inside the playback window. Reported on the next
+   *  `speech_stopped`; gated frames that never enter a speech segment still show
+   *  up there (intentional, so playback-time gating is observable). */
+  private gatePlaybackFrames = 0;
   private readonly noiseGateEnabled: boolean;
   private readonly noiseGateRms: number;
+  private readonly noiseGatePlaybackRms: number;
+  /** Last time assistant playback audio reached the browser; drives the
+   *  playback-window gate. `activeResponseId` is unreliable here because the
+   *  upstream can run several responses concurrently. */
+  private lastPlaybackAt = 0;
   private lastSpeechStoppedAt: number | null = null;
   private lastResponseDoneAt: number | null = null;
   /** Response id whose late audio must not reach the browser after a barge-in. */
@@ -380,6 +415,7 @@ export class VoiceRealtimeSession {
     this.logger = options.logger ?? serverLogger;
     this.noiseGateEnabled = readNoiseGateEnabled();
     this.noiseGateRms = readNoiseGateRms();
+    this.noiseGatePlaybackRms = readNoiseGatePlaybackRms();
     this.echoSuppressor = new EchoSuppressor({
       mode: readEchoSuppressMode(),
       threshold: readEchoThreshold(),
@@ -547,10 +583,14 @@ export class VoiceRealtimeSession {
             segmentMs,
             frames: this.segmentFrames,
             gatedFrames: this.gateFrames,
+            gatedPlaybackFrames: this.gatePlaybackFrames,
             gateTotal: this.gateTotalFrames,
           },
           "voice speech stopped",
         );
+        // The playback counter spans segments, so it is reset after reporting
+        // rather than on speech_started like the per-segment counters.
+        this.gatePlaybackFrames = 0;
         this.tryFlushFollowUp();
         this.flushAnnouncements();
         return;
@@ -989,6 +1029,9 @@ export class VoiceRealtimeSession {
     // leakage, AGC-boosted hiss — so the upstream duplex engine stops reading
     // them as a barge-in. Real speech (RMS usually >= 0.05) and genuine
     // interruptions are far above the threshold and pass untouched.
+    // While a reply is playing (and for a short tail after it ends) the bar is
+    // raised: speaker leakage there is louder than idle room noise, and letting
+    // it through makes Sophon think the user barged in and re-speak the reply.
     // Gated frames reach the echo suppressor as silence, which its energy floor
     // already skips, so no special handling is needed there.
     this.gateTotalFrames += 1;
@@ -999,9 +1042,13 @@ export class VoiceRealtimeSession {
         sumSquares += normalized * normalized;
       }
       const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
-      if (rms < this.noiseGateRms) {
+      const inPlaybackWindow =
+        this.lastPlaybackAt > 0 && Date.now() - this.lastPlaybackAt < PLAYBACK_GATE_WINDOW_MS;
+      const gateRms = inPlaybackWindow ? this.noiseGatePlaybackRms : this.noiseGateRms;
+      if (rms < gateRms) {
         pcm16.fill(0);
         this.gateFrames += 1;
+        if (inPlaybackWindow) this.gatePlaybackFrames += 1;
       }
     }
 
@@ -1049,6 +1096,10 @@ export class VoiceRealtimeSession {
     }
     const sampleCount = Math.floor(bytes.length / 2);
     if (sampleCount === 0) return;
+
+    // Remember when playback last went out: the noise gate raises its floor for
+    // a short window after this so leakage is not mistaken for a barge-in.
+    this.lastPlaybackAt = Date.now();
 
     const pcm16 = new Int16Array(sampleCount);
     for (let index = 0; index < sampleCount; index += 1) {

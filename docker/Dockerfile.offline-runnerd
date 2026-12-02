@@ -358,7 +358,12 @@ CMD ["node", "server/dist-runtime/index.mjs"]
 # to the image. Growing the list is a one-line workflow change.
 FROM build AS cloud-plugins
 ARG CLOUD_BUNDLED_PLUGINS="daytona"
-RUN set -eu; \
+# This stage installs without a lockfile on every build. Cache the pnpm store so
+# the packages resolve from disk instead of the network (measured: 120 s of a
+# 3.5 min deploy was spent here).
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=paperclip-pnpm-store \
+  --mount=type=cache,target=/root/.cache/pnpm,id=paperclip-pnpm-metadata \
+  set -eu; \
   export NODE_OPTIONS=""; \
   for name in $CLOUD_BUNDLED_PLUGINS; do \
     dir="packages/plugins/sandbox-providers/$name"; \
@@ -412,7 +417,9 @@ RUN set -eu; \
 FROM build AS cloud-server-deps
 WORKDIR /app/.cloud-server-deps
 ARG CLOUD_BUNDLED_SERVER_DEPS="@sentry/node"
-RUN set -eu; \
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=paperclip-pnpm-store \
+  --mount=type=cache,target=/root/.cache/pnpm,id=paperclip-pnpm-metadata \
+  set -eu; \
   export NODE_OPTIONS=""; \
   test -n "$CLOUD_BUNDLED_SERVER_DEPS" || { echo "ERROR: CLOUD_BUNDLED_SERVER_DEPS is empty; name at least one optional peer package to install" >&2; exit 1; }; \
   echo '{"name":"paperclip-cloud-server-deps","private":true}' > package.json; \

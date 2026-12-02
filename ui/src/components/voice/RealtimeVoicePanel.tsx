@@ -243,13 +243,18 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
       sampleRate: DEFAULT_MIC_SAMPLE_RATE,
       onChunk: (chunk) => {
         micLevelRef.current = chunk.level;
-        client.sendAudioFrame(chunk.base64);
-        // Voiceprint enrollment listens to the same browser-processed frames
-        // (AEC/NS/AGC applied) while the conversation keeps streaming upstream.
-        if (enrollRecordingRef.current && enrollChunksRef.current.length < ENROLL_MAX_FRAMES) {
-          enrollChunksRef.current.push(chunk.base64);
-          if (enrollChunksRef.current.length >= ENROLL_MAX_FRAMES) enrollFinishRef.current();
+        // Enrollment records the same browser-processed frames (AEC/NS/AGC
+        // applied) but must not feed the model: the five seconds of "register my
+        // voice" speech would otherwise open a turn (and its reply would leak
+        // back into the recording).
+        if (enrollRecordingRef.current) {
+          if (enrollChunksRef.current.length < ENROLL_MAX_FRAMES) {
+            enrollChunksRef.current.push(chunk.base64);
+            if (enrollChunksRef.current.length >= ENROLL_MAX_FRAMES) enrollFinishRef.current();
+          }
+          return;
         }
+        client.sendAudioFrame(chunk.base64);
         // Barge-in: sustained speech while the assistant audio is playing.
         if (chunk.level >= BARGE_IN_LEVEL && playingRef.current) {
           bargeInFramesRef.current += 1;

@@ -291,11 +291,15 @@ describe("RealtimeVoicePanel", () => {
     expect(client.sendAudioFrame).toHaveBeenCalledTimes(1);
   });
 
-  it("collects voiceprint frames from the live mic without interrupting the upstream stream", async () => {
+  it("records voiceprint frames without streaming them to the model", async () => {
     const { container } = renderPanel();
     await flushMicrophone();
     const client = mocks.FakeClient.instances[0];
     const options = mocks.createMicrophoneStream.mock.calls[0][0];
+
+    // Frames before enrolling are streamed as usual.
+    act(() => options.onChunk({ base64: "before", byteLength: 640, level: 0.4 }));
+    expect(client.sendAudioFrame).toHaveBeenCalledTimes(1);
 
     act(() => button(container, "注册我的声音").click());
     expect(button(container, "注册我的声音").textContent).toContain("录制中");
@@ -306,9 +310,9 @@ describe("RealtimeVoicePanel", () => {
       }
     });
 
-    expect(client.sendAudioFrame).toHaveBeenCalledTimes(3);
-    expect(client.sendAudioFrame).toHaveBeenNthCalledWith(1, "frame-1");
-    expect(client.sendAudioFrame).toHaveBeenNthCalledWith(3, "frame-3");
+    // Enrollment speech must not open a turn: nothing more reaches the model.
+    expect(client.sendAudioFrame).toHaveBeenCalledTimes(1);
+    expect(client.sendAudioFrame).toHaveBeenNthCalledWith(1, "before");
   });
 
   it("uploads the recorded frames after five seconds and reports success", async () => {

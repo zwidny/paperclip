@@ -1828,6 +1828,10 @@ export class VoiceRealtimeSession {
       const id = nonEmptyString(response?.id) ?? null;
       if (id !== null) this.state.activeResponseId = id;
 
+      // A reply may take a moment to produce its first audio frame; treat the whole
+      // reply as a playback window so the gap is gated too.
+      this.lastPlaybackAt = Date.now();
+
       // First response after we nudged is ours: remember it so its audio can be
       // attributed to the follow-up instead of an unrelated upstream response.
       if (this.followUpAttempts > 0 && this.followUpAwaitingAudioId === null && id !== null) {

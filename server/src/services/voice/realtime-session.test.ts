@@ -2346,6 +2346,28 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
+  it("gates the gap between response.created and the first audio frame", async () => {
+    const fetchMock = stubSpeaker(true);
+    const { client, upstream, session } = startSession();
+
+    // The reply has started but has not produced audio yet. `response.output_audio.delta`
+    // normally opens the playback window; `response.created` must open it too, or
+    // the first appends in this gap would bypass the gate.
+    sendUpstream(upstream, { type: "response.created", response: { id: "resp-gap" } });
+    appendFrames(client, 3);
+
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    appendFrames(client, WINDOW_FRAMES - 3);
+    await tick();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
+    session.dispose();
+  });
+
   it("forwards two rejected windows inside the playback window before silencing", async () => {
     const fetchMock = stubSpeakerSequence(false, false, false);
     const { client, upstream, session } = startSession();

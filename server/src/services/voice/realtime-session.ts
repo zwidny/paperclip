@@ -64,10 +64,12 @@ const MAX_TASK_POLL_MS = 30 * 60 * 1000;
 const FOLLOW_UP_RETRY_MS = 200;
 /** Upper bound on waiting for the window; after this the follow-up is dropped. */
 const FOLLOW_UP_MAX_WAIT_MS = 5_000;
-/** Give `extra_body.auto_response` time to start its own reply before we nudge;
- *  measured: the upstream creates its response ~65 ms after speech_stopped, but
- *  the tool-result path can be slower. Nudging first produced two replies. */
-const FOLLOW_UP_OBSERVE_MS = 600;
+/** Give `extra_body.auto_response` time to start its own reply before we nudge.
+ *  Measured: the upstream creates its own response ~65 ms after speech_stopped,
+ *  but the tool-result path is slower — the field log showed `follow-up armed`
+ *  about a second after we sent `function_call_output`, so a 600 ms nudge landed
+ *  before the pending result existed and the answer was never spoken. */
+const FOLLOW_UP_OBSERVE_MS = 1_500;
 /** The upstream has accepted a speak request but has not reported a response
  *  yet. A second `response.create` in this window is rejected as a race. */
 const SPEECH_DISPATCH_TIMEOUT_MS = 2_000;

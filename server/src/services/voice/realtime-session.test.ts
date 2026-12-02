@@ -844,9 +844,9 @@ describe("realtime session function calls", () => {
     });
 
     // The upstream may answer the tool result on its own, so the relay observes
-    // for 600 ms before nudging.
+    // for 1500 ms before nudging.
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
-    await tick(600);
+    await tick(1500);
     const creates = upstream.framesOfType("response.create");
     expect(creates).toHaveLength(1);
     expect("response" in creates[0]!).toBe(false);
@@ -901,7 +901,7 @@ describe("realtime session function calls", () => {
     expect(JSON.parse(String((outputs[0]!.item as Frame).output))).toEqual({
       error: "comment rejected",
     });
-    await tick(600);
+    await tick(1500);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
     // The relay is still alive: a later upstream event is still forwarded.
     sendUpstream(upstream, { type: "session.updated", session: { turn_state: "idle" } });
@@ -1022,7 +1022,7 @@ describe("realtime session follow-up window", () => {
     await tick(4_000);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
-    // Budget is measured from `requestFollowUp`, so it already includes the 600 ms
+    // Budget is measured from `requestFollowUp`, so it already includes the 1500 ms
     // observation period. Past the 5s cap the follow-up is dropped, not sent later.
     await tick(1_500);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
@@ -1189,13 +1189,13 @@ describe("realtime session follow-up window", () => {
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
 
     // No 2s dispatch-gate wait: response.created already cleared the gate, so the
-    // follow-up goes out as soon as the 600 ms observation ends.
-    await tick(600);
+    // follow-up goes out as soon as the 1500 ms observation ends.
+    await tick(1500);
     expect(upstream.framesOfType("response.create")).toHaveLength(2);
     session.dispose();
   });
 
-  it("observes for 600 ms before nudging a silent upstream", async () => {
+  it("observes for 1500 ms before nudging a silent upstream", async () => {
     const { upstream, session } = startSession();
 
     await emitFunctionCall(upstream, {
@@ -1205,7 +1205,7 @@ describe("realtime session follow-up window", () => {
     });
 
     // The window is open, but the relay still waits out the observation period.
-    await tick(590);
+    await tick(1490);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
     await tick(20);
@@ -1224,7 +1224,7 @@ describe("realtime session follow-up window", () => {
 
     // auto_response wins while we are still observing: the follow-up is voided.
     sendUpstream(upstream, { type: "response.created", response: { id: "resp-auto" } });
-    await tick(600);
+    await tick(1500);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
     // And finishing that reply does not revive the dropped nudge.
@@ -1269,7 +1269,7 @@ describe("realtime session follow-up window", () => {
     });
 
     // The second result neither restarts nor shortens the single observe window.
-    await tick(590);
+    await tick(1490);
     expect(upstream.framesOfType("response.create")).toHaveLength(0);
 
     await tick(20);
@@ -1700,7 +1700,7 @@ describe("realtime session duplicate response suppression", () => {
       args: { instruction: "列出今天的任务" },
     });
     // Past the observe window, so the relay really sends response.create.
-    await tick(600);
+    await tick(1500);
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
 
     created(upstream, R2);

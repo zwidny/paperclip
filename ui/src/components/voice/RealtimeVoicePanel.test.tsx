@@ -66,12 +66,35 @@ const mocks = vi.hoisted(() => {
     }
   }
 
+  type MicSettings = {
+    echoCancellation?: boolean;
+    noiseSuppression?: boolean;
+    autoGainControl?: boolean;
+    sampleRate?: number;
+  };
+
+  const micState: { settings: MicSettings } = {
+    settings: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      sampleRate: 16_000,
+    },
+  };
+
   const microphone = () => ({
     stop: vi.fn(async () => {}),
     setMuted: vi.fn(),
     isMuted: () => false,
     getLevel: () => 0,
+    get settings() {
+      return micState.settings;
+    },
   });
+
+  type ChunkOptions = {
+    onChunk: (chunk: { base64: string; byteLength: number; level: number }) => void;
+  };
 
   const player = () => ({
     enqueue: vi.fn(),
@@ -82,7 +105,8 @@ const mocks = vi.hoisted(() => {
 
   return {
     FakeClient,
-    createMicrophoneStream: vi.fn(async () => microphone()),
+    micState,
+    createMicrophoneStream: vi.fn(async (_options: ChunkOptions) => microphone()),
     createPcmPlayer: vi.fn(() => player()),
   };
 });
@@ -129,6 +153,12 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
 
 beforeEach(() => {
   mocks.FakeClient.instances = [];
+  mocks.micState.settings = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    sampleRate: 16_000,
+  };
   mocks.createMicrophoneStream.mockClear();
   mocks.createPcmPlayer.mockClear();
 });
@@ -216,5 +246,37 @@ describe("RealtimeVoicePanel", () => {
     act(() => button(container, "静音麦克风").click());
     expect(microphone.setMuted).toHaveBeenCalledWith(true);
     expect(button(container, "取消静音").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows echo cancellation as on when the browser enabled it", async () => {
+    const { container } = renderPanel();
+    await flushMicrophone();
+
+    const aec = container.querySelector('[data-testid="realtime-voice-aec"]');
+    expect(aec?.textContent).toContain("回声消除：开");
+  });
+
+  it("shows echo cancellation as off when the browser disabled it", async () => {
+    mocks.micState.settings = { echoCancellation: false };
+    const { container } = renderPanel();
+    await flushMicrophone();
+
+    const aec = container.querySelector('[data-testid="realtime-voice-aec"]');
+    expect(aec?.textContent).toContain("回声消除：关");
+  });
+
+  it("keeps uploading real microphone frames while the reply plays", async () => {
+    renderPanel();
+    await flushMicrophone();
+    const client = mocks.FakeClient.instances[0];
+    const options = mocks.createMicrophoneStream.mock.calls[0][0];
+
+    act(() => {
+      for (const listener of client.listeners.audio) listener({ base64: "assistant-frame" });
+    });
+    act(() => options.onChunk({ base64: "real-mic-frame", byteLength: 640, level: 0.5 }));
+
+    expect(client.sendAudioFrame).toHaveBeenLastCalledWith("real-mic-frame");
+    expect(client.sendAudioFrame).toHaveBeenCalledTimes(1);
   });
 });

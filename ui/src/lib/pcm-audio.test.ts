@@ -104,11 +104,17 @@ class FakeAudioContext {
   }
 }
 
-const fakeTracks: { stop: ReturnType<typeof vi.fn> }[] = [];
+type FakeTrack = {
+  stop: ReturnType<typeof vi.fn>;
+  getSettings?: () => Record<string, unknown>;
+};
+
+const fakeTracks: FakeTrack[] = [];
 
 function installMediaDevices() {
   const getUserMedia = vi.fn(async () => ({
     getTracks: () => fakeTracks,
+    getAudioTracks: () => fakeTracks,
   }));
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
@@ -226,6 +232,39 @@ describe("createMicrophoneStream", () => {
 
     expect(fakeTracks[0].stop).toHaveBeenCalledTimes(1);
     expect(context.closed).toBe(true);
+  });
+
+  it("reports the settings the browser applied to the live track", async () => {
+    const getSettings = vi.fn(() => ({
+      echoCancellation: true,
+      noiseSuppression: false,
+      autoGainControl: true,
+      sampleRate: 48_000,
+    }));
+    fakeTracks[0] = { stop: vi.fn(), getSettings };
+
+    const microphone = await startMicrophone(() => {});
+
+    expect(getSettings).toHaveBeenCalled();
+    expect(microphone.settings).toEqual({
+      echoCancellation: true,
+      noiseSuppression: false,
+      autoGainControl: true,
+      sampleRate: 48_000,
+    });
+  });
+
+  it("leaves settings undefined when the track cannot report them", async () => {
+    fakeTracks[0] = { stop: vi.fn() };
+
+    const microphone = await startMicrophone(() => {});
+
+    expect(microphone.settings).toEqual({
+      echoCancellation: undefined,
+      noiseSuppression: undefined,
+      autoGainControl: undefined,
+      sampleRate: undefined,
+    });
   });
 });
 

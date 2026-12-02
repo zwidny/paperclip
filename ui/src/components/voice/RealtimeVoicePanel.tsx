@@ -16,6 +16,7 @@ import {
   DEFAULT_PLAYBACK_SAMPLE_RATE,
   createMicrophoneStream,
   createPcmPlayer,
+  type MicrophoneSettings,
   type MicrophoneStream,
   type PcmPlayer,
 } from "@/lib/pcm-audio";
@@ -78,6 +79,7 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
   const [turns, setTurns] = useState<string[]>([]);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [toolNote, setToolNote] = useState<string | null>(null);
+  const [micSettings, setMicSettings] = useState<MicrophoneSettings | null>(null);
 
   const clientRef = useRef<VoiceRealtimeClient | null>(null);
   const micRef = useRef<MicrophoneStream | null>(null);
@@ -170,6 +172,9 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
         }
         micRef.current = mic;
         mic.setMuted(false);
+        // Whether the browser really enabled AEC decides if our own playback
+        // can leak back in as a user turn, so surface the applied settings.
+        setMicSettings(mic.settings);
       })
       .catch((micError: unknown) => {
         if (cancelled) return;
@@ -226,6 +231,14 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
     ? Math.max(3, Math.round(level * METER_BARS))
     : Math.round(level * METER_BARS);
   const busy = status === "thinking" || status === "connecting" || status === "reconnecting";
+  const aecLabel =
+    micSettings === null
+      ? null
+      : micSettings.echoCancellation === undefined
+        ? "未知"
+        : micSettings.echoCancellation
+          ? "开"
+          : "关";
 
   return (
     <section
@@ -295,6 +308,15 @@ export function RealtimeVoicePanel({ companyId, issueId, onClose }: RealtimeVoic
           ))}
         </div>
       </div>
+
+      {aecLabel ? (
+        <p
+          data-testid="realtime-voice-aec"
+          className="px-3 pb-2 text-[11px] leading-4 text-muted-foreground"
+        >
+          回声消除：{aecLabel}
+        </p>
+      ) : null}
 
       {error ? (
         <div

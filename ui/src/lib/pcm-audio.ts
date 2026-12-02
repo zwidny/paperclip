@@ -48,6 +48,19 @@ export interface MicrophoneStream {
   isMuted(): boolean;
   /** Last emitted frame level, 0 while muted. */
   getLevel(): number;
+  /**
+   * Constraints the browser actually applied to the live track, as reported by
+   * `MediaStreamTrack.getSettings()`. Useful for diagnosing echo loops: a
+   * browser may silently ignore a requested `echoCancellation`.
+   */
+  readonly settings: MicrophoneSettings;
+}
+
+export interface MicrophoneSettings {
+  echoCancellation?: boolean;
+  noiseSuppression?: boolean;
+  autoGainControl?: boolean;
+  sampleRate?: number;
 }
 
 export interface MicrophoneStreamOptions {
@@ -204,6 +217,19 @@ export async function createMicrophoneStream(
     },
   });
 
+  const track = stream.getAudioTracks()[0];
+  const reported = track?.getSettings?.() ?? {};
+  // `getSettings()` is loosely typed and may hand back non-boolean values, so
+  // only trust actual booleans/numbers when reporting what the browser applied.
+  const asFlag = (value: unknown): boolean | undefined =>
+    typeof value === "boolean" ? value : undefined;
+  const settings: MicrophoneSettings = {
+    echoCancellation: asFlag(reported.echoCancellation),
+    noiseSuppression: asFlag(reported.noiseSuppression),
+    autoGainControl: asFlag(reported.autoGainControl),
+    sampleRate: typeof reported.sampleRate === "number" ? reported.sampleRate : undefined,
+  };
+
   const context = createAudioContext(sampleRate);
   const source = context.createMediaStreamSource(stream);
 
@@ -324,6 +350,7 @@ export async function createMicrophoneStream(
     getLevel() {
       return lastLevel;
     },
+    settings,
   };
 }
 

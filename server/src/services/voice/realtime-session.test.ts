@@ -6,6 +6,7 @@ import {
   type VoiceRealtimeUpstreamSocket,
 } from "./realtime-session.js";
 import type { VoiceTaskBridge, VoiceTaskStatusResult } from "./voice-task-bridge.js";
+import { VadStream, type WebSocketLike } from "./vad-stream.js";
 
 const silentLogger = { info: () => {}, warn: () => {}, error: () => {} };
 const OPEN = 1;
@@ -49,6 +50,38 @@ class FakeSocket {
   itemsOfKind(kind: string): Frame[] {
     return this.framesOfType("conversation.item.create")
       .filter((frame) => (frame.item as Frame | undefined)?.type === kind);
+  }
+}
+
+/** Minimal ws-like VAD socket: records binary frames and replays events. */
+class FakeVadSocket implements WebSocketLike {
+  readyState = OPEN;
+  readonly sent: Buffer[] = [];
+  closed = false;
+  private readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+
+  send(data: Buffer | string): void {
+    this.sent.push(Buffer.isBuffer(data) ? data : Buffer.from(data));
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+
+  on(event: "open", listener: () => void): void;
+  on(event: "message", listener: (data: unknown) => void): void;
+  on(event: "close", listener: () => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  on(event: string, listener: (...args: any[]) => void): void {
+    const list = this.listeners.get(event) ?? [];
+    list.push(listener);
+    this.listeners.set(event, list);
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);
   }
 }
 
@@ -97,6 +130,7 @@ function startSession(options: {
   bridge?: VoiceTaskBridge | null;
   taskPollMs?: number;
   logger?: { info: () => void; warn: (...args: unknown[]) => void; error: () => void };
+  vadStream?: VadStream;
 } = {}): SessionFixture {
   const client = new FakeSocket();
   const upstream = new FakeSocket();
@@ -113,6 +147,7 @@ function startSession(options: {
     taskPollMs: options.taskPollMs ?? 10,
     announcementRetryMs: 20,
     logger: options.logger ?? silentLogger,
+    vadStream: options.vadStream,
   });
 
   session.start();
@@ -274,6 +309,100 @@ describe("realtime session input normalization", () => {
     expect(appends[0]!.format).toBe("pcm_f32le");
     expect(appends[0]!.sample_rate_hz).toBe(16000);
     expect(warns.some((entry) => JSON.stringify(entry).includes("24000"))).toBe(true);
+    session.dispose();
+  });
+});
+
+describe("realtime session frame VAD", () => {
+  const savedVadUrl = process.env.PAPERCLIP_VOICE_VAD_STREAM_URL;
+  const savedGate = process.env.PAPERCLIP_VOICE_NOISE_GATE;
+  const savedGain = process.env.PAPERCLIP_VOICE_INPUT_GAIN;
+  const savedEcho = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Isolate the VAD verdict from gain, noise gate and echo suppression.
+    delete process.env.PAPERCLIP_VOICE_VAD_STREAM_URL;
+    process.env.PAPERCLIP_VOICE_NOISE_GATE = "0";
+    process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
+    process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "off";
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreEnv("PAPERCLIP_VOICE_VAD_STREAM_URL", savedVadUrl);
+    restoreEnv("PAPERCLIP_VOICE_NOISE_GATE", savedGate);
+    restoreEnv("PAPERCLIP_VOICE_INPUT_GAIN", savedGain);
+    restoreEnv("PAPERCLIP_VOICE_ECHO_SUPPRESS", savedEcho);
+  });
+
+  function startVadSession(): {
+    vadSocket: FakeVadSocket;
+    client: FakeSocket;
+    upstream: FakeSocket;
+    session: VoiceRealtimeSession;
+  } {
+    const vadSocket = new FakeVadSocket();
+    const vadStream = new VadStream({
+      url: "ws://paperclip-vad:8010",
+      logger: silentLogger,
+      createSocket: () => vadSocket,
+    });
+    const { client, upstream, session } = startSession({ vadStream });
+    vadSocket.emit("open");
+    return { vadSocket, client, upstream, session };
+  }
+
+  it("sends the frame to the VAD service and zeroes it when speech is false", () => {
+    const { vadSocket, client, upstream, session } = startVadSession();
+    vadSocket.emit("message", JSON.stringify({ speech: false }));
+
+    const pcm = new Int16Array(320).fill(8000);
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+
+    expect(vadSocket.sent).toHaveLength(1);
+    expect(vadSocket.sent[0]).toEqual(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(forwarded).toHaveLength(320);
+    expect(Array.from(forwarded).every((sample) => sample === 0)).toBe(true);
+    session.dispose();
+  });
+
+  it("forwards the frame unchanged when the VAD reports speech", () => {
+    const { vadSocket, client, upstream, session } = startVadSession();
+    vadSocket.emit("message", JSON.stringify({ speech: true }));
+
+    const pcm = new Int16Array(320).fill(8000);
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded)).toEqual(Array.from(pcm, (sample) => sample / 32768));
+    session.dispose();
+  });
+
+  it("keeps forwarding unchanged when no VAD stream url is configured", () => {
+    const { client, upstream, session } = startSession();
+
+    const pcm = new Int16Array(320).fill(8000);
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded)).toEqual(Array.from(pcm, (sample) => sample / 32768));
     session.dispose();
   });
 });
@@ -516,26 +645,26 @@ describe("realtime session playback-window noise gate", () => {
     session.dispose();
   });
 
-  it("forwards normal speech above the playback floor once it lasts 200 ms", () => {
+  it("forwards normal speech above the playback floor once it lasts 400 ms", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
     // RMS ≈ 0.015: the level that the old 0.02 playback gate zeroed in the
     // field (74% of a user's frames). It is above 0.010, so it is confirmed
-    // after 200 ms and then passes.
+    // after 400 ms (20 frames) and then passes.
     const speech = new Int16Array(320).fill(490);
-    for (let index = 0; index < 10; index += 1) appendPcm16(client, speech);
+    for (let index = 0; index < 20; index += 1) appendPcm16(client, speech);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
-    expect(appends).toHaveLength(10);
-    for (let index = 0; index < 9; index += 1) {
+    expect(appends).toHaveLength(20);
+    for (let index = 0; index < 19; index += 1) {
       expect(Array.from(decodeF32le(String(appends[index]!.audio))).every((sample) => sample === 0))
         .toBe(true);
     }
-    const merged = decodeF32le(String(appends[9]!.audio));
-    expect(merged).toHaveLength(3_200);
+    const merged = decodeF32le(String(appends[19]!.audio));
+    expect(merged).toHaveLength(6_400);
     expect(Array.from(merged)).toEqual(
-      Array.from({ length: 10 }, () => Array.from(speech, (sample) => sample / 32768)).flat(),
+      Array.from({ length: 20 }, () => Array.from(speech, (sample) => sample / 32768)).flat(),
     );
     session.dispose();
   });
@@ -570,16 +699,16 @@ describe("realtime session playback-window noise gate", () => {
     playClip(upstream);
 
     // RMS ≈ 0.2: a real interruption must reach the upstream — after the
-    // 200 ms confirmation, as one merged frame.
+    // 400 ms confirmation, as one merged frame.
     const bargeIn = new Int16Array(320).fill(6_500);
-    for (let index = 0; index < 10; index += 1) appendPcm16(client, bargeIn);
+    for (let index = 0; index < 20; index += 1) appendPcm16(client, bargeIn);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
-    expect(appends).toHaveLength(10);
-    const merged = decodeF32le(String(appends[9]!.audio));
-    expect(merged).toHaveLength(3_200);
+    expect(appends).toHaveLength(20);
+    const merged = decodeF32le(String(appends[19]!.audio));
+    expect(merged).toHaveLength(6_400);
     expect(Array.from(merged)).toEqual(
-      Array.from({ length: 10 }, () => Array.from(bargeIn, (sample) => sample / 32768)).flat(),
+      Array.from({ length: 20 }, () => Array.from(bargeIn, (sample) => sample / 32768)).flat(),
     );
     session.dispose();
   });
@@ -590,7 +719,7 @@ describe("realtime session playback-window noise gate", () => {
     playClip(upstream);
 
     sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
-    // 3 x 20 ms = 60 ms of loud audio: far below the 200 ms confirmation, so
+    // 3 x 20 ms = 60 ms of loud audio: far below the 400 ms confirmation, so
     // it is treated as a mouse/step transient.
     for (let index = 0; index < 3; index += 1) appendPcm16(client, new Int16Array(320).fill(6_500));
     appendPcm16(client, new Int16Array(320).fill(20));
@@ -609,21 +738,21 @@ describe("realtime session playback-window noise gate", () => {
     session.dispose();
   });
 
-  it("forwards every frame after a 200 ms burst is confirmed", () => {
+  it("forwards every frame after a 400 ms burst is confirmed", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
     const speech = new Int16Array(320).fill(6_500);
-    for (let index = 0; index < 12; index += 1) appendPcm16(client, speech);
+    for (let index = 0; index < 22; index += 1) appendPcm16(client, speech);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
-    expect(appends).toHaveLength(12);
-    for (let index = 0; index < 9; index += 1) {
+    expect(appends).toHaveLength(22);
+    for (let index = 0; index < 19; index += 1) {
       expect(Array.from(decodeF32le(String(appends[index]!.audio))).every((sample) => sample === 0))
         .toBe(true);
     }
-    expect(decodeF32le(String(appends[9]!.audio))).toHaveLength(3_200);
-    for (let index = 10; index < 12; index += 1) {
+    expect(decodeF32le(String(appends[19]!.audio))).toHaveLength(6_400);
+    for (let index = 20; index < 22; index += 1) {
       expect(Array.from(decodeF32le(String(appends[index]!.audio)))).toEqual(
         Array.from(speech, (sample) => sample / 32768),
       );
@@ -636,7 +765,7 @@ describe("realtime session playback-window noise gate", () => {
     playClip(upstream);
 
     const speech = new Int16Array(320).fill(6_500);
-    for (let index = 0; index < 10; index += 1) appendPcm16(client, speech);
+    for (let index = 0; index < 20; index += 1) appendPcm16(client, speech);
     // 10 quiet frames end the confirmed burst.
     for (let index = 0; index < 10; index += 1) appendPcm16(client, new Int16Array(320).fill(20));
     // A new short transient must be dropped again, proving the release reset
@@ -644,8 +773,8 @@ describe("realtime session playback-window noise gate", () => {
     for (let index = 0; index < 3; index += 1) appendPcm16(client, speech);
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
-    expect(appends).toHaveLength(23);
-    for (let index = 20; index < 23; index += 1) {
+    expect(appends).toHaveLength(33);
+    for (let index = 30; index < 33; index += 1) {
       expect(Array.from(decodeF32le(String(appends[index]!.audio))).every((sample) => sample === 0))
         .toBe(true);
     }
@@ -1992,7 +2121,7 @@ describe("realtime session speaker gate", () => {
     // blocks and would otherwise rescale or withhold frames.
     process.env.PAPERCLIP_VOICE_INPUT_GAIN = "1";
     process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS = "off";
-    // Playback-window burst confirmation merges the first 200 ms into one frame,
+    // Playback-window burst confirmation merges the first 400 ms into one frame,
     // which would break the one-append-one-frame assertions below. The gate has
     // its own block; here only the speaker verdict matters.
     process.env.PAPERCLIP_VOICE_NOISE_GATE = "0";
@@ -2018,8 +2147,8 @@ describe("realtime session speaker gate", () => {
 
   /**
    * Opens a playback window: `response.output_audio.delta` sets `lastPlaybackAt`.
-   * Appends are buffered and verified regardless, but only inside this window can
-   * a rejected verdict silence them.
+   * Inside this window appends are forwarded immediately and never verified; only
+   * after it expires are they buffered into 1 s windows.
    */
   function enterPlaybackWindow(upstream: FakeSocket): void {
     sendUpstream(upstream, {
@@ -2027,32 +2156,6 @@ describe("realtime session speaker gate", () => {
       delta: encodePcm16(new Int16Array(FRAME_SAMPLES).fill(0)),
       sample_rate_hz: 24_000,
     });
-  }
-
-  function stubSpeaker(pass: boolean) {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ pass, score: pass ? 1 : 0.1 }),
-    } as unknown as Response));
-    vi.stubGlobal("fetch", fetchMock);
-    return fetchMock;
-  }
-
-  /** One verdict per 1 s window; the last verdict repeats for later windows. */
-  function stubSpeakerSequence(...verdicts: boolean[]) {
-    let call = 0;
-    const fetchMock = vi.fn(async () => {
-      const pass = verdicts[Math.min(call, verdicts.length - 1)]!;
-      call += 1;
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ pass, score: pass ? 1 : 0.1 }),
-      } as unknown as Response;
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    return fetchMock;
   }
 
   /** One `{ pass, speech }` verdict per 1 s window; the last repeats. */
@@ -2097,11 +2200,10 @@ describe("realtime session speaker gate", () => {
     }
   }
 
-  it("verifies one 1 s window then forwards all 50 frames in order", async () => {
-    const fetchMock = stubSpeaker(true);
+  it("verifies one 1 s window outside playback then forwards all 50 frames in order", async () => {
+    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: true });
     const { client, upstream, session } = startSession();
 
-    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
@@ -2128,142 +2230,26 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("forwards a single rejected window unchanged", async () => {
-    const fetchMock = stubSpeaker(false);
+  it("forwards a speech window outside playback whatever the identity verdict says", async () => {
+    const fetchMock = stubSpeakerVerdicts({ pass: false, speech: true });
     const { client, upstream, session } = startSession();
 
-    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
     await tick();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Outside the playback window only "speech" matters; a rejected identity
+    // score must never silence the owner.
     const appends = upstream.framesOfType("input_audio_buffer.append");
     expect(appends).toHaveLength(WINDOW_FRAMES);
-    // One noisy window is not treated as another speaker.
     expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-    session.dispose();
-  });
-
-  it("forwards two rejected windows and silences the third", async () => {
-    const fetchMock = stubSpeakerSequence(false, false, false);
-    const { client, upstream, session } = startSession();
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 3);
-    expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
-    session.dispose();
-  });
-
-  it("resets the reject streak on a passing window", async () => {
-    const fetchMock = stubSpeakerSequence(false, true, false);
-    const { client, upstream, session } = startSession();
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 3);
-    // The middle pass clears the streak, so the third window is forwarded too.
-    for (let window = 0; window < 3; window += 1) {
-      expectForwarded(upstream, window * WINDOW_FRAMES, (window + 1) * WINDOW_FRAMES, 8000);
-    }
-    session.dispose();
-  });
-
-  it("silences every window after three consecutive rejections", async () => {
-    const fetchMock = stubSpeakerSequence(false, false, false, false);
-    const { client, upstream, session } = startSession();
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES * 4);
-    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
-    expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
-    expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
-    session.dispose();
-  });
-
-  it("silences a non-speech window inside the playback window even when it passes", async () => {
-    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: false });
-    const { client, upstream, session } = startSession();
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
-    // Mouse/keyboard noise "matches" nobody meaningfully: it must never barge in.
-    expectSilent(upstream, 0, WINDOW_FRAMES);
-    session.dispose();
-  });
-
-  it("does not count a non-speech window toward the reject streak", async () => {
-    const fetchMock = stubSpeakerVerdicts(
-      { pass: true, speech: false },
-      { pass: false, speech: true },
-      { pass: false, speech: true },
-      { pass: false, speech: true },
-    );
-    const { client, upstream, session } = startSession();
-
-    for (let window = 0; window < 4; window += 1) {
-      enterPlaybackWindow(upstream);
-      appendFrames(client, WINDOW_FRAMES);
-      await tick();
-    }
-
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    // Non-speech never interrupts and never resets the streak.
-    expectSilent(upstream, 0, WINDOW_FRAMES);
-    // The streak starts at 0 on the first speech window, so the first two
-    // speech rejections are still forwarded.
-    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
-    expectForwarded(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3, 8000);
-    // The third consecutive speech rejection silences.
-    expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
     session.dispose();
   });
 
   it("holds frames and skips verification until a full window is buffered", async () => {
-    const fetchMock = stubSpeaker(true);
+    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: true });
     const { client, upstream, session } = startSession();
 
-    enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES - 1);
     await tick();
 
@@ -2286,10 +2272,9 @@ describe("realtime session speaker gate", () => {
   });
 
   it("forwards a response.create immediately while a window is still buffering", async () => {
-    const fetchMock = stubSpeaker(true);
+    const fetchMock = stubSpeakerVerdicts({ pass: true, speech: true });
     const { client, upstream, session } = startSession();
 
-    enterPlaybackWindow(upstream);
     appendFrames(client, 10);
     expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
 
@@ -2347,120 +2332,36 @@ describe("realtime session speaker gate", () => {
     session.dispose();
   });
 
-  it("forwards a speech window outside playback without touching the reject streak", async () => {
-    const fetchMock = stubSpeakerVerdicts(
-      { pass: false, speech: true }, // outside playback: identity ignored
-      { pass: false, speech: true }, // playback window 1: streak 1
-      { pass: false, speech: true }, // playback window 2: streak 2
-      { pass: false, speech: true }, // playback window 3: streak 3
-    );
-    const { client, upstream, session } = startSession();
-
-    // Outside the playback window a rejected identity verdict must not silence
-    // the owner and must not count toward the streak.
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-
-    for (let window = 0; window < 3; window += 1) {
-      enterPlaybackWindow(upstream);
-      appendFrames(client, WINDOW_FRAMES);
-      await tick();
-    }
-
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    // If the outside window had counted, the second playback window would
-    // already be silent. The streak starts at zero, so the third is the first
-    // silenced one.
-    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
-    expectForwarded(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3, 8000);
-    expectSilent(upstream, WINDOW_FRAMES * 3, WINDOW_FRAMES * 4);
-    session.dispose();
-  });
-
-  it("silences a non-speech playback window whatever the identity verdict says", async () => {
-    const fetchMock = stubSpeakerVerdicts(
-      { pass: false, speech: false },
-      { pass: false, speech: true },
-    );
+  it("forwards appends immediately inside the playback window without buffering or verifying", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
     const { client, upstream, session } = startSession();
 
     enterPlaybackWindow(upstream);
     appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    expectSilent(upstream, 0, WINDOW_FRAMES);
 
-    // The non-speech window did not add to the streak: this rejection is #1.
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
-    session.dispose();
-  });
-
-  it("buffers appends inside the playback window and verifies at 50 frames", async () => {
-    const fetchMock = stubSpeaker(true);
-    const { client, upstream, session } = startSession();
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES - 1);
-    await tick();
-
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    appendFrames(client, 1);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The playback window forwards every append at once: no 1 s buffer and no
+    // /verify call, so a short "停" can interrupt right away.
     expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
     session.dispose();
   });
 
-  it("gates the gap between response.created and the first audio frame", async () => {
-    const fetchMock = stubSpeaker(true);
+  it("opens the playback window on response.created and forwards appends immediately", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
     const { client, upstream, session } = startSession();
 
-    // The reply has started but has not produced audio yet. `response.output_audio.delta`
-    // normally opens the playback window; `response.created` must open it too, or
-    // the first appends in this gap would bypass the gate.
+    // The reply has started but has not produced audio yet. `response.created`
+    // must open the playback window too, so appends in this gap are forwarded
+    // immediately instead of being buffered for a 1 s verification.
     sendUpstream(upstream, { type: "response.created", response: { id: "resp-gap" } });
-    appendFrames(client, 3);
+    appendFrames(client, WINDOW_FRAMES);
 
-    expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(0);
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    appendFrames(client, WINDOW_FRAMES - 3);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(upstream.framesOfType("input_audio_buffer.append")).toHaveLength(WINDOW_FRAMES);
+    expect(fetchMock).not.toHaveBeenCalled();
     expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-    session.dispose();
-  });
-
-  it("forwards two rejected windows inside the playback window before silencing", async () => {
-    const fetchMock = stubSpeakerSequence(false, false, false);
-    const { client, upstream, session } = startSession();
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    expectForwarded(upstream, 0, WINDOW_FRAMES, 8000);
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-    expectForwarded(upstream, WINDOW_FRAMES, WINDOW_FRAMES * 2, 8000);
-
-    enterPlaybackWindow(upstream);
-    appendFrames(client, WINDOW_FRAMES);
-    await tick();
-
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expectSilent(upstream, WINDOW_FRAMES * 2, WINDOW_FRAMES * 3);
     session.dispose();
   });
 
@@ -2469,8 +2370,8 @@ describe("realtime session speaker gate", () => {
     const { client, upstream, session } = startSession();
 
     enterPlaybackWindow(upstream);
-    // Past PLAYBACK_GATE_WINDOW_MS the reply is over. VAD still runs, but a
-    // rejected identity verdict must no longer silence the uplink.
+    // Past PLAYBACK_GATE_WINDOW_MS the reply is over and appends are buffered
+    // again. The identity verdict never silences; only `speech` decides.
     await tick(600);
     appendFrames(client, 2);
 

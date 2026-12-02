@@ -58,4 +58,6 @@ services:
       # `0` stops the session from advertising task tools. Set it when the
       # upstream tool follow-up loop must not be reachable.
       PAPERCLIP_VOICE_TOOLS: "${PAPERCLIP_VOICE_TOOLS:-1}"
+      # Streaming VAD (per 20 ms frame). Empty disables it.
+      PAPERCLIP_VOICE_VAD_STREAM_URL: "${PAPERCLIP_VOICE_VAD_STREAM_URL:-}"
       DO_NOT_TRACK: "${DO_NOT_TRACK:-1}"

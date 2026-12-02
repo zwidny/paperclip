@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { logger as serverLogger } from "../../middleware/logger.js";
 import { EchoSuppressor, type EchoSuppressorMode } from "./echo-suppressor.js";
 import { SpeakerGate } from "./speaker-gate.js";
+import { VadStream } from "./vad-stream.js";
 import {
   buildSophonSessionUpdate,
   buildSophonTools,
@@ -116,6 +117,14 @@ function readSpeakerUrl(): string {
   return process.env.PAPERCLIP_VOICE_SPEAKER_URL?.trim() ?? "";
 }
 
+/**
+ * `PAPERCLIP_VOICE_VAD_STREAM_URL` empty (the default) disables frame-by-frame
+ * VAD, leaving the speaker gate in charge of the uplink.
+ */
+function readVadStreamUrl(): string {
+  return process.env.PAPERCLIP_VOICE_VAD_STREAM_URL?.trim() ?? "";
+}
+
 /** `PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS` must be a positive finite timeout. */
 function readSpeakerTimeoutMs(): number {
   const raw = process.env.PAPERCLIP_VOICE_SPEAKER_TIMEOUT_MS?.trim();
@@ -196,7 +205,7 @@ const PLAYBACK_GATE_WINDOW_MS = 500;
  * contiguous audio is confirmed, the merged frame carries all of it in one
  * append, so the upstream still hears the full beginning of the utterance.
  */
-const PLAYBACK_BURST_CONFIRM_FRAMES = 10; // 10 x 20 ms = 200 ms
+const PLAYBACK_BURST_CONFIRM_FRAMES = 20; // 20 x 20 ms = 400 ms
 /** After a confirmed burst, this many quiet frames end it. */
 const PLAYBACK_BURST_RELEASE_FRAMES = 10;
 
@@ -312,6 +321,8 @@ export interface VoiceRealtimeSessionOptions {
   logger?: VoiceRealtimeLogger;
   /** Test seam: replaces the real `ws` client. */
   createUpstream?: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
+  /** Test seam: replaces the stream built from `PAPERCLIP_VOICE_VAD_STREAM_URL`. */
+  vadStream?: VadStream;
 }
 
 function asObject(value: unknown): RealtimeJsonObject | null {
@@ -432,13 +443,13 @@ export class VoiceRealtimeSession {
   private readonly logger: VoiceRealtimeLogger;
   private readonly echoSuppressor: EchoSuppressor;
   private readonly speakerGate: SpeakerGate;
+  private readonly vadStream: VadStream;
   private readonly createUpstream: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
 
   /** Decoded 16 kHz PCM16 frames waiting for a 1 s verification window. */
   private uplinkWindowFrames: Int16Array[] = [];
   private uplinkWindowSamples = 0;
   /** Consecutive windows the speaker gate rejected; resets on any pass. */
-  private speakerRejectStreak = 0;
   private speakerGateDebugAppends = 0;
   /** Serializes window verification so frames leave in order. */
   private uplinkChain: Promise<void> = Promise.resolve();
@@ -567,6 +578,10 @@ export class VoiceRealtimeSession {
       timeoutMs: readSpeakerTimeoutMs(),
       logger: this.logger,
     });
+    this.vadStream = options.vadStream ?? new VadStream({
+      url: readVadStreamUrl(),
+      logger: this.logger,
+    });
     this.createUpstream = options.createUpstream ?? ((url, headers) => new WebSocket(url, { headers }));
   }
 
@@ -582,6 +597,7 @@ export class VoiceRealtimeSession {
   start(): void {
     if (this.started || this.finalized) return;
     this.started = true;
+    this.vadStream.connect();
 
     this.client.on("message", (data) => this.handleClientMessage(data));
     this.client.on("close", () => this.closeFromClient("client_closed"));
@@ -1229,14 +1245,22 @@ export class VoiceRealtimeSession {
       // still reflects the audio time the upstream VAD saw.
       if (frame.type === "input_audio_buffer.append") {
         if (this.segmentStartedAt !== null) this.segmentFrames += 1;
-        // The speaker gate groups appends into 1 s windows, so they cannot be
-        // normalized the moment they arrive. Non-append frames (including
-        // `response.create`) still go straight through above and below.
-        // Every append is verified, in and out of the playback window: the
-        // window decides what a verdict means, never whether one runs. VAD has
-        // to cover the whole session because mouse/keyboard/footsteps can arrive
-        // at any moment and would otherwise reach the upstream as a barge-in.
-        if (this.speakerGate.enabled) {
+        // Frame-by-frame VAD, when configured, replaces the buffered speaker
+        // gate: each frame gets a verdict and the previous frame's verdict
+        // decides this one, so a non-speech click never reaches the upstream and
+        // a short "停" still barges in after ~20 ms instead of a 1 s window.
+        if (this.vadStream.enabled) {
+          const pcm16 = this.decodeAppendPcm16(frame);
+          if (pcm16) {
+            this.vadStream.send(pcm16);
+            // One frame of lag: the verdict for the previous frame decides this one.
+            const forward = this.vadStream.speech;
+            this.enqueueFrame(JSON.stringify(this.normalizeAppendFrameFromSamples(pcm16, forward)));
+            return;
+          }
+          // Undecodable audio: fall through and forward the original frame, as
+          // the non-VAD path does, so the upstream rejects it loudly.
+        } else if (this.speakerGate.enabled && !this.inPlaybackWindow()) {
           this.enqueueUplinkFrame(frame);
           return;
         }
@@ -1402,29 +1426,13 @@ export class VoiceRealtimeSession {
         "voice speaker window body",
       );
     }
-    const { pass, speech } = await this.speakerGate.verify(merged);
+    // Buffered windows only happen outside playback (playback forwards every
+    // frame immediately so a short "停" can barge in). Here the only question is
+    // whether the audio has meaning at all: mouse, keyboard and footsteps must
+    // not open a turn.
+    const { speech } = await this.speakerGate.verify(merged);
     if (this.finalized) return;
-    // Wide in, strict out, and only where it matters:
-    //  - non-speech (mouse, keyboard, footsteps) has no meaning and is silenced
-    //    at any time;
-    //  - outside the playback window the identity verdict is ignored: nobody can
-    //    be interrupting a reply that is not playing, and rejecting here only
-    //    risks cutting off the owner's own speech;
-    //  - inside the playback window a rejected window is forwarded until enough
-    //    rejections in a row indicate another speaker.
-    let forward = true;
-    if (!speech) {
-      // No meaning: mouse, keyboard, footsteps never reach the model.
-      forward = false;
-    } else if (!this.inPlaybackWindow()) {
-      // Identity only matters while a reply could be interrupted.
-      forward = true;
-    } else if (pass) {
-      this.speakerRejectStreak = 0;
-    } else {
-      this.speakerRejectStreak += 1;
-      forward = this.speakerRejectStreak < SPEAKER_REJECT_STREAK;
-    }
+    const forward = speech;
     for (const pcm16 of frames) {
       // `pass === false` zeroes the samples; passing `forward` keeps the
       // accepted window intact and silences only a sustained mismatch.
@@ -1757,6 +1765,7 @@ export class VoiceRealtimeSession {
     if (this.finalized) return false;
     this.finalized = true;
     this.upstreamOpen = false;
+    this.vadStream.close();
     this.clearConnectTimer();
     this.pendingClientFrames.length = 0;
 

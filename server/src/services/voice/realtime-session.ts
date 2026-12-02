@@ -94,8 +94,14 @@ const DEFAULT_ECHO_THRESHOLD = 0.6;
 /** Sophon's assistant audio rate; only used when an event omits the field. */
 const DEFAULT_PLAYBACK_SAMPLE_RATE = 24_000;
 const DEFAULT_UPLINK_SAMPLE_RATE = 16_000;
-/** 300 ms @ 16 kHz = 15 x 20 ms frames. */
-const SPEAKER_WINDOW_SAMPLES = 4_800;
+/**
+ * 1 s @ 16 kHz = 50 x 20 ms frames. Measured against the speaker service, a
+ * 300 ms window scores ~0.09 for the same person (every window rejected),
+ * while 1 s scores ~0.53 (above the 0.4 threshold). One second is the
+ * smallest window that identifies the same speaker and still keeps the
+ * added latency acceptable.
+ */
+const SPEAKER_WINDOW_SAMPLES = 16_000;
 const DEFAULT_SPEAKER_TIMEOUT_MS = 800;
 
 /** `PAPERCLIP_VOICE_SPEAKER_URL` empty (the default) disables the speaker gate. */
@@ -415,7 +421,7 @@ export class VoiceRealtimeSession {
   private readonly speakerGate: SpeakerGate;
   private readonly createUpstream: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
 
-  /** Decoded 16 kHz PCM16 frames waiting for a 300 ms verification window. */
+  /** Decoded 16 kHz PCM16 frames waiting for a 1 s verification window. */
   private uplinkWindowFrames: Int16Array[] = [];
   private uplinkWindowSamples = 0;
   private speakerGateDebugAppends = 0;
@@ -1205,7 +1211,7 @@ export class VoiceRealtimeSession {
       // still reflects the audio time the upstream VAD saw.
       if (frame.type === "input_audio_buffer.append") {
         if (this.segmentStartedAt !== null) this.segmentFrames += 1;
-        // The speaker gate groups appends into 300 ms windows, so they cannot be
+        // The speaker gate groups appends into 1 s windows, so they cannot be
         // normalized the moment they arrive. Non-append frames (including
         // `response.create`) still go straight through above and below.
         if (this.speakerGate.enabled) {
@@ -1290,7 +1296,7 @@ export class VoiceRealtimeSession {
   }
 
   /**
-   * Buffers one decoded append until a full 300 ms window exists, then verifies
+   * Buffers one decoded append until a full 1 s window exists, then verifies
    * the window and forwards each frame with the same verdict. Rejected frames
    * are replaced with silence of the same length rather than dropped, so the
    * upstream VAD still sees a continuous 20 ms frame cadence.

@@ -1981,7 +1981,7 @@ describe("realtime session speaker gate", () => {
   const savedEcho = process.env.PAPERCLIP_VOICE_ECHO_SUPPRESS;
 
   const FRAME_SAMPLES = 320;
-  const WINDOW_FRAMES = 15;
+  const WINDOW_FRAMES = 50;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -2020,7 +2020,7 @@ describe("realtime session speaker gate", () => {
     return fetchMock;
   }
 
-  it("verifies one 300 ms window then forwards all 15 frames in order", async () => {
+  it("verifies one 1 s window then forwards all 50 frames in order", async () => {
     const fetchMock = stubSpeaker(true);
     const { client, upstream, session } = startSession();
 
@@ -2030,7 +2030,7 @@ describe("realtime session speaker gate", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://paperclip-speaker:8009/verify");
-    expect((init.body as Buffer).byteLength).toBe(4_800 * 2);
+    expect((init.body as Buffer).byteLength).toBe(16_000 * 2);
     // The body must carry the actual samples, not zeros: a silent verify body
     // would reject every window.
     const bodyBytes = init.body as Buffer;
@@ -2102,7 +2102,7 @@ describe("realtime session speaker gate", () => {
 
     client.emit("message", JSON.stringify({ type: "response.create" }));
 
-    // The non-append frame must not wait for the 300 ms window.
+    // The non-append frame must not wait for the 1 s window.
     expect(upstream.framesOfType("response.create")).toHaveLength(1);
     expect(fetchMock).not.toHaveBeenCalled();
 

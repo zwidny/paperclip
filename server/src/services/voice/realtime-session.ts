@@ -1254,7 +1254,11 @@ export class VoiceRealtimeSession {
           if (pcm16) {
             this.vadStream.send(pcm16);
             // One frame of lag: the verdict for the previous frame decides this one.
-            const forward = this.vadStream.speech;
+            // `speech` is always required. Identity only narrows the decision while
+            // a reply is playing: an explicit "not the owner" silences the frame,
+            // while `null` (no enrolment / no verdict yet) and `true` fail open.
+            const forward = this.vadStream.speech
+              && (this.inPlaybackWindow() ? this.vadStream.owner !== false : true);
             this.enqueueFrame(JSON.stringify(this.normalizeAppendFrameFromSamples(pcm16, forward)));
             return;
           }

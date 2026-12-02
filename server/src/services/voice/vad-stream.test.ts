@@ -92,6 +92,52 @@ describe("vad stream", () => {
     expect(stream.speech).toBe(true);
   });
 
+  it("adopts a true owner verdict and its score", () => {
+    const socket = new FakeVadSocket();
+    const stream = new VadStream({ url: "ws://paperclip-vad:8010", createSocket: () => socket });
+    stream.connect();
+    socket.emit("open");
+    // Unknown until the service has judged a window.
+    expect(stream.owner).toBeNull();
+    expect(stream.score).toBeNull();
+
+    socket.emit("message", JSON.stringify({ speech: true, owner: true, score: 0.53 }));
+    expect(stream.owner).toBe(true);
+    expect(stream.score).toBe(0.53);
+  });
+
+  it("adopts a false owner verdict without touching speech", () => {
+    const socket = new FakeVadSocket();
+    const stream = new VadStream({ url: "ws://paperclip-vad:8010", createSocket: () => socket });
+    stream.connect();
+    socket.emit("open");
+
+    socket.emit("message", JSON.stringify({ speech: true, owner: false, score: 0.12 }));
+    expect(stream.speech).toBe(true);
+    expect(stream.owner).toBe(false);
+    expect(stream.score).toBe(0.12);
+  });
+
+  it("treats a missing or non-boolean owner as unknown", () => {
+    const socket = new FakeVadSocket();
+    const stream = new VadStream({ url: "ws://paperclip-vad:8010", createSocket: () => socket });
+    stream.connect();
+    socket.emit("open");
+
+    socket.emit("message", JSON.stringify({ speech: true, owner: true, score: 0.7 }));
+    expect(stream.owner).toBe(true);
+
+    // A speech-only reply (older service, or identity not ready) is "unknown",
+    // not "not the owner", so the relay keeps failing open.
+    socket.emit("message", JSON.stringify({ speech: true }));
+    expect(stream.owner).toBeNull();
+    expect(stream.score).toBeNull();
+
+    socket.emit("message", JSON.stringify({ speech: true, owner: "yes", score: "0.9" }));
+    expect(stream.owner).toBeNull();
+    expect(stream.score).toBeNull();
+  });
+
   it("fails open and reconnects with exponential backoff after a disconnect", () => {
     const sockets: FakeVadSocket[] = [];
     const createSocket = vi.fn(() => {

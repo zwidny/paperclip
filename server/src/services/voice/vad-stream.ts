@@ -11,6 +11,11 @@
  * The stream fails open: before the first reply, while reconnecting, and after
  * the reconnect budget is spent, `speech` stays `true`. A broken VAD must not
  * make the microphone unusable.
+ *
+ * Each reply may also carry `owner`, the result of comparing the last 1.5 s of
+ * audio with the enrolled speaker: `true`/`false` once the service has a verdict,
+ * `null` before the first window and when nobody is enrolled. Unlike `speech`,
+ * `null` is fail-open too: the relay only silences on an explicit `false`.
  */
 
 import { createRequire } from "node:module";
@@ -62,6 +67,10 @@ export class VadStream {
   private closed = false;
   /** Latest verdict; `true` is the fail-open default. */
   private speechState = true;
+  /** Latest identity verdict; `null` until the service has one (fail-open). */
+  private ownerState: boolean | null = null;
+  /** Cosine similarity behind the last owner verdict, when the service sent one. */
+  private scoreState: number | null = null;
 
   constructor(options: VadStreamOptions) {
     this.url = options.url?.trim() ?? "";
@@ -76,6 +85,20 @@ export class VadStream {
   /** Latest verdict; true when disabled or before the first reply (fail-open). */
   get speech(): boolean {
     return this.speechState;
+  }
+
+  /**
+   * Latest identity verdict: `true`/`false` once the service has judged the last
+   * 1.5 s, `null` when it cannot say (no enrolment, not ready yet, disabled, or
+   * reconnecting). Callers must treat `null` as "unknown", not as "not owner".
+   */
+  get owner(): boolean | null {
+    return this.ownerState;
+  }
+
+  /** Cosine similarity behind the last owner verdict, or null when unknown. */
+  get score(): number | null {
+    return this.scoreState;
   }
 
   connect(): void {
@@ -127,6 +150,8 @@ export class VadStream {
     const socket = this.socket;
     this.socket = null;
     this.speechState = true;
+    this.ownerState = null;
+    this.scoreState = null;
     if (!socket) return;
     try {
       socket.close();
@@ -145,8 +170,18 @@ export class VadStream {
     } catch {
       return;
     }
-    const speech = (payload as { speech?: unknown } | null)?.speech;
+    if (payload === null || typeof payload !== "object") return;
+    const { speech, owner, score } = payload as {
+      speech?: unknown;
+      owner?: unknown;
+      score?: unknown;
+    };
     if (typeof speech === "boolean") this.speechState = speech;
+    // A service that predates identity, or one that cannot judge yet, sends no
+    // owner field; anything that is not a boolean means "unknown", not "false".
+    this.ownerState = typeof owner === "boolean" ? owner : null;
+    this.scoreState =
+      typeof score === "number" && Number.isFinite(score) ? score : null;
   }
 
   private handleDisconnect(socket: WebSocketLike): void {
@@ -156,6 +191,8 @@ export class VadStream {
     // Fail open until the service speaks again: the relay forwards audio while
     // the verdict is unknown rather than silencing the microphone.
     this.speechState = true;
+    this.ownerState = null;
+    this.scoreState = null;
     if (this.closed) return;
     this.scheduleReconnect();
   }

@@ -352,6 +352,24 @@ describe("realtime session frame VAD", () => {
     return { vadSocket, client, upstream, session };
   }
 
+  /** Assistant playback opens the window in which identity can silence a frame. */
+  function enterPlaybackWindow(upstream: FakeSocket): void {
+    sendUpstream(upstream, {
+      type: "response.output_audio.delta",
+      delta: encodePcm16(new Int16Array(320).fill(0)),
+      sample_rate_hz: 24_000,
+    });
+  }
+
+  function appendSpeech(client: FakeSocket): Int16Array {
+    const pcm = new Int16Array(320).fill(8000);
+    client.emit("message", JSON.stringify({
+      type: "input_audio_buffer.append",
+      audio: encodePcm16(pcm),
+    }));
+    return pcm;
+  }
+
   it("sends the frame to the VAD service and zeroes it when speech is false", () => {
     const { vadSocket, client, upstream, session } = startVadSession();
     vadSocket.emit("message", JSON.stringify({ speech: false }));
@@ -403,6 +421,72 @@ describe("realtime session frame VAD", () => {
     expect(appends).toHaveLength(1);
     const forwarded = decodeF32le(String(appends[0]!.audio));
     expect(Array.from(forwarded)).toEqual(Array.from(pcm, (sample) => sample / 32768));
+    session.dispose();
+  });
+
+  it("silences a speech frame during playback when the voice is not the owner", () => {
+    const { vadSocket, client, upstream, session } = startVadSession();
+    enterPlaybackWindow(upstream);
+    vadSocket.emit("message", JSON.stringify({ speech: true, owner: false, score: 0.1 }));
+
+    appendSpeech(client);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded).every((sample) => sample === 0)).toBe(true);
+    session.dispose();
+  });
+
+  it("forwards a speech frame during playback when the owner is unknown", () => {
+    const { vadSocket, client, upstream, session } = startVadSession();
+    enterPlaybackWindow(upstream);
+    // Identity not judged yet: null must fail open, otherwise the first 1.5 s of
+    // every call could never barge in.
+    vadSocket.emit("message", JSON.stringify({ speech: true, owner: null, score: null }));
+
+    const pcm = appendSpeech(client);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded)).toEqual(Array.from(pcm, (sample) => sample / 32768));
+    session.dispose();
+  });
+
+  it("forwards a non-owner speech frame outside playback, where identity does not apply", () => {
+    const { vadSocket, client, upstream, session } = startVadSession();
+    vadSocket.emit("message", JSON.stringify({ speech: true, owner: false, score: 0.1 }));
+
+    const pcm = appendSpeech(client);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded)).toEqual(Array.from(pcm, (sample) => sample / 32768));
+    session.dispose();
+  });
+
+  it("silences non-speech in every period even when the voice is the owner", () => {
+    const { vadSocket, client, upstream, session } = startVadSession();
+    enterPlaybackWindow(upstream);
+    vadSocket.emit("message", JSON.stringify({ speech: false, owner: true, score: 0.8 }));
+
+    appendSpeech(client);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    const forwarded = decodeF32le(String(appends[0]!.audio));
+    expect(Array.from(forwarded).every((sample) => sample === 0)).toBe(true);
+
+    // Same verdict outside playback: speech still governs and silences it.
+    vi.advanceTimersByTime(600);
+    appendSpeech(client);
+
+    const after = upstream.framesOfType("input_audio_buffer.append");
+    expect(after).toHaveLength(2);
+    const forwardedAfter = decodeF32le(String(after[1]!.audio));
+    expect(Array.from(forwardedAfter).every((sample) => sample === 0)).toBe(true);
     session.dispose();
   });
 });

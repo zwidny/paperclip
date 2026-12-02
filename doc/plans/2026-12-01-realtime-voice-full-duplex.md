@@ -280,7 +280,93 @@ Sophon 单实例并发     118:8005 若限制并发，需要排队；先测实�
 
 若直连方案在「播报竞态」上踩坑过多，可回退到 qwen 方案（adapter 兼容两者，见原计划）。
 
-## 12. 验收总表
+## 12. 手动验证清单（真实浏览器）
+
+前提：服务端 `PAPERCLIP_VOICE_REALTIME_ENABLED=1`，UI 构建时 `VITE_VOICE_REALTIME_ENABLED=true`。
+
+```text
+1  打开任一对话页
+   期望：composer 上方出现「语音」按钮（没有则先查两个开关）
+
+2  点开按钮 → 允许麦克风
+   期望：面板状态变为「正在聆听」
+
+3  说「你好」
+   期望：约 1 秒内听到回复；面板出现回复文本；状态在「思考/播报」间切换
+   注意：用户语音的转写预期为空（Sophon 不产出输入转写），不要把它当故障
+
+4  回复播报中途开口说话
+   期望：播报立即停止（response.cancel），面板回到聆听
+   再点「停止播报」按钮，验证同一条路径
+
+5  说「帮我创建一个任务，标题叫测试」
+   期望：面板出现「正在创建任务…」→ Paperclip 的该对话出现一条评论并开始执行
+   → 任务完成后语音播报结果，工具提示消失
+
+6  点「静音」后说话
+   期望：不产生新回复；连接保持；取消静音后恢复正常
+   （静音期间仍持续发送静音帧，这是有意设计）
+
+7  浏览器拒绝麦克风权限
+   期望：面板显示明确的权限错误，不是静默失败
+
+8  断开服务端（重启 dev server 或断网）
+   期望：面板显示「正在重新连接…」，按 0.5s/1s/2s 重试
+   连续 3 次失败 → 显示连接错误
+
+9  按 Esc 或点「结束」
+   期望：面板关闭，麦克风释放（浏览器标签页的录音指示消失）
+```
+
+已知限制（不是缺陷）：
+
+```text
+· 用户语音转写为空：Sophon 接受 input_audio_transcription 配置但不产出
+· 打断阈值 0.02 RMS × 3 帧是经验值，外放回声大时可能误触发
+· 两个开关分别是构建期（VITE_）与运行期（PAPERCLIP_），UI 开而服务端关时
+  只能在连接失败后提示，没有预检端点
+```
+
+## 13. HTTPS 入口（getUserMedia 的前提）
+
+`navigator.mediaDevices.getUserMedia` 只在安全上下文可用；纯 `http://<ip>:3100`
+下浏览器不授予麦克风，面板会一直停在错误态。因此部署必须走 HTTPS。
+
+t207 的 443 已由 qwaudio 站点占用（`https://10.126.126.207/` → `127.0.0.1:3101`），
+Paperclip 用独立端口，不动那个站点：
+
+```text
+入口      https://10.126.126.207:8443
+          https://192.168.1.207:8443      （同一 server block，两个 IP 都在本机）
+反代      127.0.0.1:3100（docker 的 3100 映射）
+配置      /etc/nginx/conf.d/paperclip.conf
+证书      /root/paperclip-certs/{server.crt,server.key}
+          SAN = IP:10.126.126.207, IP:192.168.1.207
+签发      复用 /root/qwaudio/certs 的 CA（已导入该根证书的浏览器直接信任新证书）
+防火墙    firewall-cmd --permanent --add-port=8443/tcp
+WS        proxy_set_header Upgrade / Connection（复用 qwaudio.conf 的
+          $connection_upgrade map）；read/send timeout 3600s；buffering off
+```
+
+前端不需要改：`buildSameOriginWebSocketUrl` 用 `location.protocol` 和
+`location.host`（含端口），所以 https 页面自动得到 `wss://<host>:8443/...`。
+
+重签证书（IP 或有效期变化时）：
+
+```sh
+cd /root/paperclip-certs
+openssl req -new -newkey rsa:2048 -nodes -keyout server.key -out server.csr -config san.cnf
+openssl x509 -req -in server.csr -CA /root/qwaudio/certs/ca.crt \
+  -CAkey /root/qwaudio/certs/ca.key -CAserial /root/qwaudio/certs/ca.srl \
+  -out server.crt -days 825 -sha256 -extensions v3 -extfile san.cnf
+nginx -t && systemctl reload nginx
+```
+
+注意：`PAPERCLIP_PUBLIC_URL` 仍是 `http://192.168.1.207:3100`，只影响服务端
+生成的绝对链接（邀请、邮件等），不影响语音的 WS（浏览器用 location 拼）。若要
+一致，把它改成 `https://192.168.1.207:8443`（只能选一个 IP）。
+
+## 14. 验收总表
 
 | Phase | 验收 |
 | --- | --- |

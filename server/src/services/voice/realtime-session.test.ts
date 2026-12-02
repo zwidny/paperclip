@@ -383,12 +383,13 @@ describe("realtime session playback-window noise gate", () => {
     });
   }
 
-  it("gates leakage-level frames during playback and forwards them after the window", () => {
+  it("gates below-floor frames during playback and forwards them after the window", () => {
     const { client, upstream, session } = startSession();
     playClip(upstream);
 
-    // RMS ≈ 0.015: above the idle gate (0.008) but below the playback gate.
-    const leakage = new Int16Array(320).fill(490);
+    // RMS ≈ 0.010: above the idle gate (0.008) but below the playback gate
+    // (0.012), so it is rejected as leakage while the window is open.
+    const leakage = new Int16Array(320).fill(328);
     appendPcm16(client, leakage);
 
     let appends = upstream.framesOfType("input_audio_buffer.append");
@@ -396,7 +397,50 @@ describe("realtime session playback-window noise gate", () => {
     const gated = decodeF32le(String(appends[0]!.audio));
     expect(Array.from(gated).every((sample) => sample === 0)).toBe(true);
 
-    vi.advanceTimersByTime(2_000);
+    // 600 ms > the 500 ms playback window: the same frame is now forwarded.
+    vi.advanceTimersByTime(600);
+    appendPcm16(client, leakage);
+
+    appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(2);
+    expect(Array.from(decodeF32le(String(appends[1]!.audio)))).toEqual(
+      Array.from(leakage, (sample) => sample / 32768),
+    );
+    session.dispose();
+  });
+
+  it("forwards normal speech above the playback floor during the window", () => {
+    const { client, upstream, session } = startSession();
+    playClip(upstream);
+
+    // RMS ≈ 0.015: the level that the old 0.02 playback gate zeroed in the
+    // field (74% of a user's frames). It is above 0.012 and must pass.
+    const speech = new Int16Array(320).fill(490);
+    appendPcm16(client, speech);
+
+    const appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(appends).toHaveLength(1);
+    expect(Array.from(decodeF32le(String(appends[0]!.audio)))).toEqual(
+      Array.from(speech, (sample) => sample / 32768),
+    );
+    session.dispose();
+  });
+
+  it("keeps the playback gate through 500 ms and releases it afterwards", () => {
+    const { client, upstream, session } = startSession();
+    playClip(upstream);
+
+    // RMS ≈ 0.010 stays gated inside the window.
+    const leakage = new Int16Array(320).fill(328);
+    vi.advanceTimersByTime(400);
+    appendPcm16(client, leakage);
+
+    let appends = upstream.framesOfType("input_audio_buffer.append");
+    expect(Array.from(decodeF32le(String(appends[0]!.audio))).every((sample) => sample === 0))
+      .toBe(true);
+
+    // Past the 500 ms window the same frame is forwarded.
+    vi.advanceTimersByTime(200);
     appendPcm16(client, leakage);
 
     appends = upstream.framesOfType("input_audio_buffer.append");
@@ -428,7 +472,8 @@ describe("realtime session playback-window noise gate", () => {
 
     // RMS ≈ 0.005 → gated at the idle threshold.
     appendPcm16(client, new Int16Array(320).fill(164));
-    // RMS ≈ 0.012 → above the idle threshold, forwarded.
+    // RMS ≈ 0.012 → above the idle threshold; no playback window is open, so
+    // the idle gate applies and the frame is forwarded.
     appendPcm16(client, new Int16Array(320).fill(393));
 
     const appends = upstream.framesOfType("input_audio_buffer.append");
@@ -440,28 +485,31 @@ describe("realtime session playback-window noise gate", () => {
     session.dispose();
   });
 
-  it("reports gatedPlaybackFrames on speech_stopped and resets the counter", () => {
+  it("counts gatedPlaybackFrames per segment and reports it on speech_stopped", () => {
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const { client, upstream, session } = startSession({ logger });
 
+    // First segment: two frames below the playback floor are gated.
     sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
     playClip(upstream);
-    appendPcm16(client, new Int16Array(320).fill(490));
+    appendPcm16(client, new Int16Array(320).fill(328));
+    appendPcm16(client, new Int16Array(320).fill(328));
     sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
 
     const stops = logger.info.mock.calls.filter(
       (entry: unknown[]) => entry[1] === "voice speech stopped",
     );
     expect(stops).toHaveLength(1);
-    expect(stops[0]![0]).toMatchObject({ frames: 1, gatedFrames: 1, gatedPlaybackFrames: 1 });
+    expect(stops[0]![0]).toMatchObject({ frames: 2, gatedFrames: 2, gatedPlaybackFrames: 2 });
 
-    // The next segment starts from zero.
+    // Second segment starts from zero: one gated frame, not three.
     sendUpstream(upstream, { type: "input_audio_buffer.speech_started" });
+    appendPcm16(client, new Int16Array(320).fill(328));
     sendUpstream(upstream, { type: "input_audio_buffer.speech_stopped" });
     const stopsAfter = logger.info.mock.calls.filter(
       (entry: unknown[]) => entry[1] === "voice speech stopped",
     );
-    expect(stopsAfter[1]![0]).toMatchObject({ gatedPlaybackFrames: 0 });
+    expect(stopsAfter[1]![0]).toMatchObject({ gatedPlaybackFrames: 1 });
     session.dispose();
   });
 });

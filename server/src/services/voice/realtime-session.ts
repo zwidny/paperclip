@@ -104,12 +104,18 @@ const DEFAULT_NOISE_GATE_RMS = 0.008;
 /**
  * During/just after playback only a close-talk barge-in should pass; speaker
  * leakage and room noise sit below this, and passing them makes Sophon think
- * the user barged in and re-speak the reply.
+ * the user barged in and re-speak the reply. Kept above room noise but below
+ * normal speech: 0.02 measured in practice zeroed 74% of a real user's frames,
+ * while 0.012 still rejects the leakage floor and lets normal talking through.
  */
-const DEFAULT_NOISE_GATE_PLAYBACK_RMS = 0.02;
+const DEFAULT_NOISE_GATE_PLAYBACK_RMS = 0.012;
 
-/** How long after the last playback frame the elevated gate still applies. */
-const PLAYBACK_GATE_WINDOW_MS = 1_500;
+/**
+ * How long after the last playback frame the elevated gate still applies.
+ * Only needs to cover the speaker tail and the browser's playback buffer; a
+ * longer window keeps gating the user's speech right after the reply ends.
+ */
+const PLAYBACK_GATE_WINDOW_MS = 500;
 
 /**
  * `PAPERCLIP_VOICE_NOISE_GATE` toggles the uplink noise gate. Default is on;
@@ -371,9 +377,10 @@ export class VoiceRealtimeSession {
   private gateFrames = 0;
   /** Uplink frames the noise gate inspected in the current segment. */
   private gateTotalFrames = 0;
-  /** Uplink frames zeroed while inside the playback window. Reported on the next
-   *  `speech_stopped`; gated frames that never enter a speech segment still show
-   *  up there (intentional, so playback-time gating is observable). */
+  /** Uplink frames zeroed while inside the playback window, counted for the
+   *  current segment. Reset on `speech_started` alongside `gateFrames`, because
+   *  a playback window can span segments and a cross-segment total was not
+   *  readable. */
   private gatePlaybackFrames = 0;
   private readonly noiseGateEnabled: boolean;
   private readonly noiseGateRms: number;
@@ -555,6 +562,12 @@ export class VoiceRealtimeSession {
         // counting from speech_started keeps the reported numbers per segment.
         this.gateFrames = 0;
         this.gateTotalFrames = 0;
+        // `gatePlaybackFrames` also resets per segment. The playback window can
+        // span segments, so a segment-local count is what keeps the reported
+        // number readable (a cross-segment accumulator produced nonsense like
+        // 81/80). Reset here, with the other per-segment counters, not on
+        // speech_stopped, which the upstream may emit more than once.
+        this.gatePlaybackFrames = 0;
         this.logger.info(
           {
             companyId: this.companyId,
@@ -588,9 +601,8 @@ export class VoiceRealtimeSession {
           },
           "voice speech stopped",
         );
-        // The playback counter spans segments, so it is reset after reporting
-        // rather than on speech_started like the per-segment counters.
-        this.gatePlaybackFrames = 0;
+        // The playback counter is per segment and is reset on speech_started
+        // (a playback window may span segments); only report it here.
         this.tryFlushFollowUp();
         this.flushAnnouncements();
         return;

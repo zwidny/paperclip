@@ -113,7 +113,11 @@ describe("voice realtime websocket server", () => {
     }
   });
 
-  async function startFixture(options: { authenticated?: boolean } = {}) {
+  async function startFixture(options: {
+    authenticated?: boolean;
+    issueIds?: Record<string, string | null>;
+    onSession?: (input: { issueId: string | null; hasBridge: boolean }) => void;
+  } = {}) {
     const sophon = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     cleanup.push(() => new Promise<void>((resolve) => sophon.close(() => resolve())));
     await new Promise<void>((resolve) => sophon.once("listening", () => resolve()));
@@ -133,6 +137,14 @@ describe("voice realtime websocket server", () => {
       sophonModel: "/data/models/Sophon-Realtime-32B-Flash-bf16",
       voice: "chelsie",
       logger: silentLogger,
+      resolveIssueId: async ({ issueId }) => options.issueIds?.[issueId] ?? null,
+      createTaskBridge: ({ issueId }) => (issueId ? ({} as never) : null),
+      createSession: options.onSession
+        ? ({ issueId, taskBridge }) => {
+            options.onSession!({ issueId, hasBridge: Boolean(taskBridge) });
+            return { start: () => {}, dispose: () => {} };
+          }
+        : undefined,
     });
     const port = await listen(server);
     cleanup.push(() => closeServer(server));
@@ -248,5 +260,33 @@ describe("voice realtime websocket server", () => {
     expect(await closed).toBe(1011);
     const errorFrame = await clientQueue.next((message) => message.json?.type === "error");
     expect(errorFrame.json?.error).toMatchObject({ type: "sophon_disconnected" });
+  });
+
+  it("hands a validated issueId and task bridge to the session", async () => {
+    const seen: Array<{ issueId: string | null; hasBridge: boolean }> = [];
+    const { voiceUrl } = await startFixture({
+      issueIds: { "issue-uuid": "issue-uuid" },
+      onSession: (input) => seen.push(input),
+    });
+
+    const client = await openClient(`${voiceUrl}?issueId=issue-uuid`);
+    cleanup.push(() => client.terminate());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(seen).toEqual([{ issueId: "issue-uuid", hasBridge: true }]);
+  });
+
+  it("drops an issueId that does not belong to the company and offers no write tools", async () => {
+    const seen: Array<{ issueId: string | null; hasBridge: boolean }> = [];
+    const { voiceUrl } = await startFixture({
+      issueIds: { "foreign-issue": null },
+      onSession: (input) => seen.push(input),
+    });
+
+    const client = await openClient(`${voiceUrl}?issueId=foreign-issue`);
+    cleanup.push(() => client.terminate());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(seen).toEqual([{ issueId: null, hasBridge: false }]);
   });
 });

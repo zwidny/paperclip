@@ -119,3 +119,6 @@ README_1030.md
 
 # Prebuilt runner daemon staged by scripts/deploy-offline-runnerd.sh
 /vendor-bin/
+
+# Local run artifacts (models, generated audio, exports)
+.outputs/

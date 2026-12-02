@@ -33,6 +33,156 @@ export const DEFAULT_VOICE_REALTIME_INSTRUCTIONS =
 
 export type RealtimeJsonObject = Record<string, unknown>;
 
+/**
+ * Tool names the voice model may call. Shared with the relay and the task
+ * bridge so a typo cannot silently disable a tool: the session sends an
+ * `{ error }` back whenever the model names something else.
+ */
+export const VOICE_TASK_TOOL_NAMES = {
+  spawnTask: "spawn_task",
+  getTaskStatus: "get_task_status",
+  cancelTask: "cancel_task",
+  respondPermission: "respond_permission",
+} as const;
+
+export type VoiceTaskToolName =
+  (typeof VOICE_TASK_TOOL_NAMES)[keyof typeof VOICE_TASK_TOOL_NAMES];
+
+const VOICE_TASK_TOOL_NAME_SET: ReadonlySet<string> = new Set(
+  Object.values(VOICE_TASK_TOOL_NAMES),
+);
+
+export function isVoiceTaskToolName(name: string): name is VoiceTaskToolName {
+  return VOICE_TASK_TOOL_NAME_SET.has(name);
+}
+
+/**
+ * Appended to the session instructions whenever tools are offered. The model
+ * speaks the result; it must not read identifiers or mention the machinery.
+ */
+export const VOICE_REALTIME_TOOL_INSTRUCTIONS =
+  "你可以调用工具替用户干活：需要干活时调用 spawn_task，查询进度用 get_task_status，用户要停下用 cancel_task，需要用户批准时用 respond_permission。"
+  + "任务开始后不要反复查询，等结果出现再告诉用户。"
+  + "对用户说话时不要念出任务 id、编号或工具名，也不要提到后台、工具或系统提示；用一两句自然的口语转述结果。";
+
+/** OpenAI Realtime function schema for `spawn_task`. */
+function spawnTaskTool(): RealtimeJsonObject {
+  return {
+    type: "function",
+    name: VOICE_TASK_TOOL_NAMES.spawnTask,
+    description:
+      "在当前打开的对话上派一个任务：以用户身份发出一条消息并唤醒 agent 执行。用户让你帮忙做某件事、或让你去查/改/整理什么时调用。",
+    parameters: {
+      type: "object",
+      properties: {
+        instruction: {
+          type: "string",
+          description: "用自然语言写清楚要做的事，会原样作为用户消息发出。",
+        },
+        title: {
+          type: "string",
+          description: "可选的任务标题，用于之后播报结果。",
+        },
+      },
+      required: ["instruction"],
+      additionalProperties: false,
+    },
+  };
+}
+
+function getTaskStatusTool(): RealtimeJsonObject {
+  return {
+    type: "function",
+    name: VOICE_TASK_TOOL_NAMES.getTaskStatus,
+    description: "查询一个任务当前的状态和结果摘要。",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "spawn_task 返回的任务 id。" },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  };
+}
+
+function cancelTaskTool(): RealtimeJsonObject {
+  return {
+    type: "function",
+    name: VOICE_TASK_TOOL_NAMES.cancelTask,
+    description: "取消一个还在运行的任务。",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "要取消的任务 id。" },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  };
+}
+
+function respondPermissionTool(): RealtimeJsonObject {
+  return {
+    type: "function",
+    name: VOICE_TASK_TOOL_NAMES.respondPermission,
+    description: "替用户批准或拒绝一个任务发出的审批请求。",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string", description: "等待审批的任务 id。" },
+        decision: {
+          type: "string",
+          enum: ["approve", "reject"],
+          description: "approve 表示同意，reject 表示拒绝。",
+        },
+      },
+      required: ["taskId", "decision"],
+      additionalProperties: false,
+    },
+  };
+}
+
+/**
+ * Tools offered in `session.update`. Without a bound issue the model cannot
+ * create or cancel work, so only the read-only status tool is offered.
+ */
+export function buildSophonTools(input: { hasIssue: boolean }): RealtimeJsonObject[] {
+  if (!input.hasIssue) return [getTaskStatusTool()];
+  return [
+    spawnTaskTool(),
+    getTaskStatusTool(),
+    cancelTaskTool(),
+    respondPermissionTool(),
+  ];
+}
+
+/** `conversation.item.create` carrying a tool result back to the model. */
+export function sophonFunctionCallOutputItem(
+  callId: string,
+  output: string,
+): RealtimeJsonObject {
+  return {
+    type: "conversation.item.create",
+    item: { type: "function_call_output", call_id: callId, output },
+  };
+}
+
+/**
+ * `conversation.item.create` used to tell the model about a finished task. The
+ * model words the announcement itself; the item only carries the facts.
+ */
+export function sophonAnnouncementItem(text: string): RealtimeJsonObject {
+  return {
+    type: "conversation.item.create",
+    item: {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text }],
+    },
+  };
+}
+
 /** Fields Sophon rejects on `response.create` and the session root. */
 const SOPHON_RESPONSE_OVERRIDE_FIELDS = [
   "instructions",
@@ -61,6 +211,12 @@ export interface SophonSessionUpdateInput {
   instructions?: string | null;
   voice?: string | null;
   modalities?: string[];
+  /** Function schemas offered to the model. Omitted when empty. */
+  tools?: RealtimeJsonObject[] | null;
+  /** `"auto"` when tools are offered. Omitted when empty. */
+  toolChoice?: string | null;
+  /** Spoken language hint for Sophon's tool bridge; defaults to zh. */
+  language?: string | null;
 }
 
 /**
@@ -81,6 +237,23 @@ export function buildSophonSessionUpdate(
 
   const instructions = input.instructions?.trim();
   if (instructions) session.instructions = instructions;
+
+  // Sophon's tool bridge reads `extra_body`, not the flat GA `session.tools`:
+  // measured against the deployed model, flat tools are echoed nowhere and the
+  // model answers without calling anything, while this shape produces a real
+  // `function_call` (name + arguments). `auto_response` keeps the reply
+  // automatic after a committed utterance. An empty list is omitted so the
+  // model does not think tools exist.
+  if (input.tools && input.tools.length > 0) {
+    session.extra_body = {
+      auto_response: true,
+      language: input.language?.trim() || "zh",
+      voice: session.voice,
+      tool_mode: "realtime",
+      tools: input.tools,
+      tool_choice: input.toolChoice?.trim() || "auto",
+    };
+  }
 
   return { type: "session.update", session };
 }

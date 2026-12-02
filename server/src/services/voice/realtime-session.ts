@@ -1,23 +1,43 @@
 /**
  * Server-side orchestration for one browser <-> Sophon Realtime voice session.
  *
- * Phase 1 relays frames verbatim in both directions, applies the Sophon
- * protocol deviations (see `sophon-protocol.ts`), and keeps a small amount of
- * session state for Phase 2 tool dispatch. No audio is persisted.
+ * Phase 1 relays frames verbatim in both directions and applies the Sophon
+ * protocol deviations (see `sophon-protocol.ts`).
+ *
+ * Phase 2 adds the function-calling loop and result announcements:
+ *   - a `response.function_call_arguments.done` executes the matching Paperclip
+ *     tool through `voice-task-bridge.ts` and returns a `function_call_output`;
+ *   - a task that reaches a terminal state is announced once, but only inside a
+ *     safe window (no active response, no user turn); otherwise it is queued.
+ *
+ * No audio is persisted.
  */
 
 import { createRequire } from "node:module";
 import { logger as serverLogger } from "../../middleware/logger.js";
 import {
   buildSophonSessionUpdate,
+  buildSophonTools,
   createSophonProtocol,
   DEFAULT_SOPHON_REALTIME_MODEL,
   DEFAULT_SOPHON_REALTIME_URL,
   DEFAULT_VOICE_REALTIME_INSTRUCTIONS,
   DEFAULT_VOICE_REALTIME_VOICE,
+  isVoiceTaskToolName,
   responseBodyFromEnvelope,
+  sophonAnnouncementItem,
+  sophonFunctionCallOutputItem,
+  VOICE_REALTIME_TOOL_INSTRUCTIONS,
   type RealtimeJsonObject,
 } from "./sophon-protocol.js";
+import {
+  executeVoiceTool,
+  isTerminalVoiceTaskState,
+  isVoiceToolError,
+  type VoiceTaskBridge,
+  type VoiceTaskStatusResult,
+  type VoiceToolResult,
+} from "./voice-task-bridge.js";
 
 const require = createRequire(import.meta.url);
 const { WebSocket } = require("ws") as {
@@ -30,6 +50,27 @@ const { WebSocket } = require("ws") as {
 const WS_OPEN = WebSocket.OPEN;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const MAX_PENDING_CLIENT_FRAMES = 4096;
+/** Terminal-state polling cadence for spawned tasks. */
+const DEFAULT_TASK_POLL_MS = 1_500;
+/** One retry, then give up, when the upstream rejects an announcement. */
+const DEFAULT_ANNOUNCEMENT_RETRY_MS = 200;
+/** A tool that hangs must not block the conversation or the announcement gate. */
+const DEFAULT_TOOL_TIMEOUT_MS = 20_000;
+/** Stop polling a task after this long; the turn is over anyway. */
+const MAX_TASK_POLL_MS = 30 * 60 * 1000;
+const MAX_ANNOUNCEMENT_SUMMARY = 200;
+const MAX_ANNOUNCED_TASKS = 200;
+const MAX_EXECUTED_CALLS = 500;
+
+/** Error codes / texts Sophon uses when a `response.create` cannot start. */
+const INJECTION_REJECTION_MARKERS = [
+  "response_create_without_input",
+  "response_create_while_active",
+  "slot",
+  "busy",
+  "already active",
+  "already in progress",
+];
 
 export interface VoiceRealtimeLogger {
   info(obj: unknown, msg?: string): void;
@@ -66,9 +107,13 @@ export interface VoiceRealtimeSessionState {
 }
 
 export interface VoiceRealtimeSessionOptions {
-  /** Company the authorized socket belongs to; recorded for logs / Phase 2. */
+  /** Company the authorized socket belongs to; recorded for logs. */
   companyId: string;
   client: VoiceRealtimeClientSocket;
+  /** Conversation issue bound to this session; null disables write tools. */
+  issueId?: string | null;
+  /** Tool executor. Without one no tools are advertised at all. */
+  taskBridge?: VoiceTaskBridge | null;
   sophonUrl?: string;
   model?: string;
   voice?: string;
@@ -76,6 +121,12 @@ export interface VoiceRealtimeSessionOptions {
   /** Credential the relay presents upstream. Sophon accepts any local-only value. */
   apiKey?: string;
   connectTimeoutMs?: number;
+  /** Terminal-state polling cadence for spawned tasks. */
+  taskPollMs?: number;
+  /** Delay before the single announcement retry. */
+  announcementRetryMs?: number;
+  /** A hung tool returns `{ error }` after this long. */
+  toolTimeoutMs?: number;
   logger?: VoiceRealtimeLogger;
   /** Test seam: replaces the real `ws` client. */
   createUpstream?: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
@@ -85,6 +136,10 @@ function asObject(value: unknown): RealtimeJsonObject | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as RealtimeJsonObject)
     : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 function decodeFrame(data: unknown): string | null {
@@ -106,6 +161,51 @@ function parseJsonObject(text: string): RealtimeJsonObject | null {
   }
 }
 
+function truncate(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`;
+}
+
+/** The facts handed to the model; the model words the spoken announcement. */
+export function buildVoiceAnnouncementText(status: {
+  state: string;
+  title?: string | null;
+  summary?: string | null;
+}): string {
+  const label = status.title?.trim() || "刚才的任务";
+  const summary = status.summary?.trim();
+  switch (status.state) {
+    case "needs_approval":
+      return `任务「${label}」需要你确认才能继续。`
+        + (summary ? `说明：${truncate(summary, MAX_ANNOUNCEMENT_SUMMARY)}` : "");
+    case "failed":
+    case "timed_out":
+    case "interrupted":
+      return `任务「${label}」没有成功。`
+        + (summary ? `原因：${truncate(summary, MAX_ANNOUNCEMENT_SUMMARY)}` : "");
+    case "cancelled":
+      return `任务「${label}」已取消。`;
+    default:
+      return `任务「${label}」已完成。`
+        + (summary ? `结果：${truncate(summary, MAX_ANNOUNCEMENT_SUMMARY)}` : "没有更多细节。");
+  }
+}
+
+function readEventErrorText(event: RealtimeJsonObject): string {
+  const error = asObject(event.error);
+  return [
+    nonEmptyString(error?.type),
+    nonEmptyString(error?.code),
+    nonEmptyString(event.code),
+    nonEmptyString(error?.message),
+  ].filter((value): value is string => Boolean(value)).join(" ").toLowerCase();
+}
+
+function isInjectionRejection(text: string): boolean {
+  if (!text) return false;
+  return INJECTION_REJECTION_MARKERS.some((marker) => text.includes(marker));
+}
+
 export function buildSophonUpstreamUrl(rawUrl: string, model: string): string {
   const url = new URL(rawUrl);
   if (model && !url.searchParams.has("model")) {
@@ -122,17 +222,34 @@ export function buildSophonUpstreamUrl(rawUrl: string, model: string): string {
 export class VoiceRealtimeSession {
   private readonly client: VoiceRealtimeClientSocket;
   private readonly companyId: string;
+  private readonly issueId: string | null;
+  private readonly taskBridge: VoiceTaskBridge | null;
+  private readonly tools: RealtimeJsonObject[];
   private readonly sophonUrl: string;
   private readonly model: string;
   private readonly voice: string;
   private readonly instructions: string;
   private readonly apiKey: string;
   private readonly connectTimeoutMs: number;
+  private readonly taskPollMs: number;
+  private readonly announcementRetryMs: number;
+  private readonly toolTimeoutMs: number;
   private readonly logger: VoiceRealtimeLogger;
   private readonly createUpstream: (url: string, headers: Record<string, string>) => VoiceRealtimeUpstreamSocket;
 
   private readonly protocol = createSophonProtocol();
   private readonly pendingClientFrames: string[] = [];
+  /** call ids already dispatched, so a duplicated event cannot run a tool twice. */
+  private readonly executedCalls = new Set<string>();
+  private readonly taskPollers = new Map<string, ReturnType<typeof setInterval>>();
+  private readonly pollInFlight = new Set<string>();
+  /** LRU of announced task ids; insertion order is the eviction order. */
+  private readonly announcedTaskIds = new Map<string, true>();
+  private readonly announcementQueue: Array<{ taskId: string; text: string }> = [];
+  private pendingAnnouncement: { taskId: string; text: string; retried: boolean } | null = null;
+  private announcementRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightCalls = 0;
+  private userTurnActive = false;
   private upstream: VoiceRealtimeUpstreamSocket | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private upstreamOpen = false;
@@ -147,18 +264,34 @@ export class VoiceRealtimeSession {
   constructor(options: VoiceRealtimeSessionOptions) {
     this.client = options.client;
     this.companyId = options.companyId;
+    this.issueId = options.issueId?.trim() || null;
+    this.taskBridge = options.taskBridge ?? null;
+    this.tools = this.taskBridge
+      ? buildSophonTools({ hasIssue: Boolean(this.issueId) })
+      : [];
     this.sophonUrl = options.sophonUrl?.trim() || DEFAULT_SOPHON_REALTIME_URL;
     this.model = options.model?.trim() || DEFAULT_SOPHON_REALTIME_MODEL;
     this.voice = options.voice?.trim() || DEFAULT_VOICE_REALTIME_VOICE;
-    this.instructions = options.instructions?.trim() || DEFAULT_VOICE_REALTIME_INSTRUCTIONS;
+    const baseInstructions = options.instructions?.trim() || DEFAULT_VOICE_REALTIME_INSTRUCTIONS;
+    this.instructions = this.tools.length > 0
+      ? `${baseInstructions}\n${VOICE_REALTIME_TOOL_INSTRUCTIONS}`
+      : baseInstructions;
     this.apiKey = options.apiKey?.trim() || "local-only";
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.taskPollMs = options.taskPollMs ?? DEFAULT_TASK_POLL_MS;
+    this.announcementRetryMs = options.announcementRetryMs ?? DEFAULT_ANNOUNCEMENT_RETRY_MS;
+    this.toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
     this.logger = options.logger ?? serverLogger;
     this.createUpstream = options.createUpstream ?? ((url, headers) => new WebSocket(url, { headers }));
   }
 
   getState(): VoiceRealtimeSessionState {
     return { ...this.state };
+  }
+
+  /** Diagnostics/test seam: announcements waiting for a safe window. */
+  getPendingAnnouncementCount(): number {
+    return this.announcementQueue.length;
   }
 
   start(): void {
@@ -214,7 +347,12 @@ export class VoiceRealtimeSession {
     this.upstreamOpen = true;
 
     this.sendToUpstream(
-      buildSophonSessionUpdate({ instructions: this.instructions, voice: this.voice }),
+      buildSophonSessionUpdate({
+        instructions: this.instructions,
+        voice: this.voice,
+        tools: this.tools,
+        toolChoice: this.tools.length > 0 ? "auto" : null,
+      }),
     );
 
     const queued = this.pendingClientFrames.splice(0);
@@ -234,7 +372,233 @@ export class VoiceRealtimeSession {
 
     const normalized = this.protocol.normalizeIncoming(event);
     this.trackState(normalized);
+    this.handleVoiceEvent(normalized);
     this.sendToClient(normalized);
+
+    if (normalized.type === "response.done" || normalized.type === "session.updated") {
+      this.flushAnnouncements();
+    }
+  }
+
+  /** Phase 2: tool calls, turn gating and announcement retries. */
+  private handleVoiceEvent(event: RealtimeJsonObject): void {
+    switch (event.type) {
+      case "response.function_call_arguments.done":
+        void this.executeFunctionCall(event);
+        return;
+      case "input_audio_buffer.speech_started":
+      case "turn_detected":
+        this.userTurnActive = true;
+        return;
+      case "input_audio_buffer.speech_stopped":
+        this.userTurnActive = false;
+        return;
+      case "error":
+        this.handleInjectionRejection(event);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private async executeFunctionCall(event: RealtimeJsonObject): Promise<void> {
+    const item = asObject(event.item);
+    const callId = nonEmptyString(event.call_id) ?? nonEmptyString(item?.call_id);
+    if (!callId || this.executedCalls.has(callId)) return;
+
+    const name =
+      nonEmptyString(event.name)
+      ?? nonEmptyString(item?.name)
+      ?? this.protocol.functionNameFor(callId)
+      ?? "";
+    const rawArguments = event.arguments ?? item?.arguments ?? "";
+
+    this.executedCalls.add(callId);
+    if (this.executedCalls.size > MAX_EXECUTED_CALLS) {
+      const oldest = this.executedCalls.values().next();
+      if (!oldest.done) this.executedCalls.delete(oldest.value);
+    }
+    this.inFlightCalls += 1;
+    let result: VoiceToolResult;
+    try {
+      if (!isVoiceTaskToolName(name)) {
+        result = { error: `未知工具：${name || "(空)"}` };
+      } else {
+        result = await this.runToolWithTimeout(name, rawArguments);
+      }
+    } catch (error) {
+      this.logger.warn(
+        { err: error, companyId: this.companyId, callId, name },
+        "voice tool execution threw",
+      );
+      result = { error: error instanceof Error && error.message ? error.message : "工具执行失败" };
+    } finally {
+      this.inFlightCalls -= 1;
+    }
+
+    if (this.finalized) return;
+
+    this.sendToUpstream(sophonFunctionCallOutputItem(callId, JSON.stringify(result)));
+    // Sophon refuses generation overrides, so a bare `response.create` it is.
+    this.sendToUpstream(this.protocol.createResponse());
+    this.trackTaskFromToolResult(result);
+  }
+
+  private async runToolWithTimeout(name: string, rawArguments: unknown): Promise<VoiceToolResult> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race<VoiceToolResult>([
+        executeVoiceTool(this.taskBridge, name, rawArguments),
+        new Promise<VoiceToolResult>((resolve) => {
+          timer = setTimeout(() => {
+            resolve({ error: "工具执行超时" });
+          }, this.toolTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private trackTaskFromToolResult(result: VoiceToolResult): void {
+    if (isVoiceToolError(result)) return;
+    const taskId = (result as { taskId?: unknown }).taskId;
+    if (typeof taskId === "string" && taskId.length > 0) this.startTaskPolling(taskId);
+  }
+
+  private startTaskPolling(taskId: string): void {
+    if (!this.taskBridge || this.finalized) return;
+    if (this.taskPollers.has(taskId) || this.announcedTaskIds.has(taskId)) return;
+    const deadline = Date.now() + MAX_TASK_POLL_MS;
+    const timer = setInterval(() => {
+      if (Date.now() > deadline) {
+        this.stopTaskPolling(taskId);
+        this.logger.info(
+          { companyId: this.companyId, taskId },
+          "voice task polling timed out",
+        );
+        return;
+      }
+      void this.pollTask(taskId);
+    }, this.taskPollMs);
+    timer.unref?.();
+    this.taskPollers.set(taskId, timer);
+  }
+
+  private stopTaskPolling(taskId: string): void {
+    const timer = this.taskPollers.get(taskId);
+    if (!timer) return;
+    clearInterval(timer);
+    this.taskPollers.delete(taskId);
+  }
+
+  private async pollTask(taskId: string): Promise<void> {
+    const bridge = this.taskBridge;
+    if (!bridge || this.finalized) return;
+    // A slow status read must not stack up behind the interval.
+    if (this.pollInFlight.has(taskId)) return;
+    this.pollInFlight.add(taskId);
+
+    let status: VoiceToolResult;
+    try {
+      status = await bridge.getTaskStatus({ taskId });
+    } catch (error) {
+      this.logger.warn(
+        { err: error, companyId: this.companyId, taskId },
+        "voice task status poll failed",
+      );
+      this.stopTaskPolling(taskId);
+      return;
+    } finally {
+      this.pollInFlight.delete(taskId);
+    }
+    if (this.finalized) return;
+
+    if (isVoiceToolError(status)) {
+      this.logger.warn(
+        { companyId: this.companyId, taskId, error: status.error },
+        "voice task status unavailable",
+      );
+      this.stopTaskPolling(taskId);
+      return;
+    }
+
+    const snapshot = status as VoiceTaskStatusResult;
+    if (!isTerminalVoiceTaskState(snapshot.state)) return;
+
+    this.stopTaskPolling(taskId);
+    this.announceTask(snapshot);
+  }
+
+  private announceTask(status: VoiceTaskStatusResult): void {
+    const taskId = status.taskId || "";
+    if (!taskId || this.announcedTaskIds.has(taskId)) return;
+    this.rememberAnnouncedTask(taskId);
+    this.announcementQueue.push({ taskId, text: buildVoiceAnnouncementText(status) });
+    this.flushAnnouncements();
+  }
+
+  private rememberAnnouncedTask(taskId: string): void {
+    this.announcedTaskIds.set(taskId, true);
+    while (this.announcedTaskIds.size > MAX_ANNOUNCED_TASKS) {
+      const oldest = this.announcedTaskIds.keys().next();
+      if (oldest.done) break;
+      this.announcedTaskIds.delete(oldest.value);
+    }
+  }
+
+  private canInjectAnnouncement(): boolean {
+    if (this.finalized || this.userTurnActive) return false;
+    if (this.inFlightCalls > 0) return false;
+    if (this.state.activeResponseId !== null) return false;
+    return this.state.turnState === null || this.state.turnState === "idle";
+  }
+
+  private flushAnnouncements(): void {
+    if (this.finalized) return;
+    if (this.announcementRetryTimer) return;
+    if (!this.canInjectAnnouncement()) return;
+    const next = this.announcementQueue.shift();
+    if (!next) return;
+    this.injectAnnouncement(next, false);
+  }
+
+  private injectAnnouncement(entry: { taskId: string; text: string }, retried: boolean): void {
+    this.pendingAnnouncement = { ...entry, retried };
+    this.sendToUpstream(sophonAnnouncementItem(entry.text));
+    this.sendToUpstream(this.protocol.createResponse());
+  }
+
+  private handleInjectionRejection(event: RealtimeJsonObject): void {
+    const pending = this.pendingAnnouncement;
+    if (!pending) return;
+    const text = readEventErrorText(event);
+    if (!isInjectionRejection(text)) return;
+
+    if (pending.retried) {
+      this.logger.warn(
+        { companyId: this.companyId, taskId: pending.taskId, upstreamError: text },
+        "voice announcement rejected twice; dropping it",
+      );
+      this.pendingAnnouncement = null;
+      return;
+    }
+
+    const retryEntry = { ...pending, retried: true };
+    this.pendingAnnouncement = retryEntry;
+    this.announcementRetryTimer = setTimeout(() => {
+      this.announcementRetryTimer = null;
+      if (this.finalized) return;
+      if (!this.canInjectAnnouncement()) {
+        // The window closed again: put it back at the front, never drop it.
+        this.pendingAnnouncement = null;
+        this.announcementQueue.unshift({ taskId: retryEntry.taskId, text: retryEntry.text });
+        return;
+      }
+      this.injectAnnouncement(retryEntry, true);
+    }, this.announcementRetryMs);
+    this.announcementRetryTimer.unref?.();
   }
 
   private handleUpstreamClose(code?: number): void {
@@ -369,6 +733,21 @@ export class VoiceRealtimeSession {
     this.upstreamOpen = false;
     this.clearConnectTimer();
     this.pendingClientFrames.length = 0;
+
+    // Phase 2 state is per-connection: nothing survives the socket.
+    for (const timer of this.taskPollers.values()) clearInterval(timer);
+    this.taskPollers.clear();
+    this.pollInFlight.clear();
+    if (this.announcementRetryTimer) {
+      clearTimeout(this.announcementRetryTimer);
+      this.announcementRetryTimer = null;
+    }
+    this.announcementQueue.length = 0;
+    this.pendingAnnouncement = null;
+    this.executedCalls.clear();
+    this.announcedTaskIds.clear();
+    this.inFlightCalls = 0;
+    this.userTurnActive = false;
     return true;
   }
 
@@ -414,6 +793,8 @@ export class VoiceRealtimeSession {
     if (event.type === "response.created") {
       const response = asObject(event.response);
       if (typeof response?.id === "string") this.state.activeResponseId = response.id;
+      // The upstream accepted whatever was pending: the announcement landed.
+      this.pendingAnnouncement = null;
       return;
     }
 

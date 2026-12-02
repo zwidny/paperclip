@@ -23,6 +23,10 @@ import {
   type VoiceRealtimeLogger,
 } from "../services/voice/realtime-session.js";
 import {
+  createDbVoiceTaskBridge,
+  type VoiceTaskBridge,
+} from "../services/voice/voice-task-bridge.js";
+import {
   DEFAULT_SOPHON_REALTIME_MODEL,
   DEFAULT_SOPHON_REALTIME_URL,
   DEFAULT_VOICE_REALTIME_VOICE,
@@ -65,6 +69,8 @@ interface VoiceRealtimeWsServer {
 interface IncomingMessageWithVoiceContext extends IncomingMessage {
   paperclipWebSocketHandled?: boolean;
   paperclipVoiceUpgradeContext?: UpgradeContext;
+  /** Conversation issue resolved from `?issueId=`, validated against the company. */
+  paperclipVoiceIssueId?: string | null;
 }
 
 /** Minimal handle the server tracks per connection; replaced in tests. */
@@ -92,7 +98,43 @@ export interface VoiceRealtimeWebSocketServerOptions {
   createSession?: (input: {
     companyId: string;
     context: UpgradeContext;
+    /** Conversation issue the socket is bound to, when it validated. */
+    issueId: string | null;
+    taskBridge: VoiceTaskBridge | null;
   }) => VoiceRealtimeSessionHandle;
+  /** Test seam: replace the DB-backed tool executor. */
+  createTaskBridge?: (input: {
+    companyId: string;
+    userId: string;
+    issueId: string | null;
+  }) => VoiceTaskBridge | null;
+  /** Test seam: replace the company-scoped issue lookup. */
+  resolveIssueId?: (input: {
+    companyId: string;
+    issueId: string;
+  }) => Promise<string | null>;
+}
+
+/**
+ * Resolves `?issueId=` against the company. An unreadable or foreign issue is
+ * treated as "no issue": the voice session still connects, but the write tools
+ * are not offered.
+ */
+export async function resolveVoiceIssueId(
+  db: Db,
+  companyId: string,
+  rawIssueId: string | null | undefined,
+): Promise<string | null> {
+  const candidate = rawIssueId?.trim();
+  if (!candidate) return null;
+  try {
+    const { issueService } = await import("../services/issues.js");
+    const issue = await issueService(db).getById(candidate);
+    if (!issue || issue.companyId !== companyId) return null;
+    return issue.id;
+  } catch {
+    return null;
+  }
 }
 
 function parseVoiceCompanyId(pathname: string): string | null {
@@ -122,11 +164,44 @@ export function setupVoiceRealtimeWebSocketServer(
       return;
     }
 
+    const issueId = (req as IncomingMessageWithVoiceContext).paperclipVoiceIssueId ?? null;
+
+    // Only a board user can speak for the person who owns the conversation. An
+    // agent-authenticated socket gets the relay without tools rather than a
+    // tool channel acting as the agent itself.
+    const userId = context.actorType === "board" ? context.actorId : null;
+    let taskBridge: VoiceTaskBridge | null = null;
+    if (userId) {
+      taskBridge = opts.createTaskBridge
+        ? opts.createTaskBridge({ companyId: context.companyId, userId, issueId })
+        : createDbVoiceTaskBridge({
+            db,
+            companyId: context.companyId,
+            userId,
+            issueId,
+            logger: log,
+          });
+    } else {
+      log.info(
+        { companyId: context.companyId, actorType: context.actorType },
+        "voice realtime: non-board actor, offering no tools",
+      );
+    }
+
+    if (!issueId) {
+      log.info(
+        { companyId: context.companyId },
+        "voice realtime: no bound issue, spawn_task/cancel_task are not offered",
+      );
+    }
+
     const session: VoiceRealtimeSessionHandle = opts.createSession
-      ? opts.createSession({ companyId: context.companyId, context })
+      ? opts.createSession({ companyId: context.companyId, context, issueId, taskBridge })
       : new VoiceRealtimeSession({
           companyId: context.companyId,
           client: socket,
+          issueId,
+          taskBridge,
           sophonUrl: opts.sophonUrl ?? DEFAULT_SOPHON_REALTIME_URL,
           model: opts.sophonModel ?? DEFAULT_SOPHON_REALTIME_MODEL,
           voice: opts.voice ?? DEFAULT_VOICE_REALTIME_VOICE,
@@ -199,7 +274,7 @@ export function setupVoiceRealtimeWebSocketServer(
         resolveSessionFromHeaders: opts.resolveSessionFromHeaders,
         resolveCloudActor: opts.resolveCloudActor,
       })
-        .then((context) => {
+        .then(async (context) => {
           if (!context) {
             rejectUpgrade(socket, "403 Forbidden", "forbidden");
             return;
@@ -210,7 +285,22 @@ export function setupVoiceRealtimeWebSocketServer(
             return;
           }
 
+          const requestedIssueId = url.searchParams.get("issueId");
+          const resolveIssue = opts.resolveIssueId
+            ? (candidate: string) => opts.resolveIssueId!({ companyId: context.companyId, issueId: candidate })
+            : (candidate: string) => resolveVoiceIssueId(db, context.companyId, candidate);
+          const issueId = requestedIssueId
+            ? await resolveIssue(requestedIssueId)
+            : null;
+          if (requestedIssueId && !issueId) {
+            log.info(
+              { companyId: context.companyId, requestedIssueId },
+              "voice realtime: requested issueId does not belong to this company; continuing without a bound issue",
+            );
+          }
+
           reqWithContext.paperclipVoiceUpgradeContext = context;
+          reqWithContext.paperclipVoiceIssueId = issueId;
           cleanupRawSocketListeners();
           wss.handleUpgrade(req, socket, head, (ws: VoiceRealtimeWsSocket) => {
             wss.emit("connection", ws, reqWithContext);

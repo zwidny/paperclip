@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSophonSessionUpdate,
+  buildSophonTools,
   createSophonProtocol,
   DEFAULT_VOICE_REALTIME_VOICE,
+  isVoiceTaskToolName,
   responseBodyFromEnvelope,
   SOPHON_INPUT_SAMPLE_RATE,
   SOPHON_OUTPUT_SAMPLE_RATE,
+  sophonAnnouncementItem,
+  sophonFunctionCallOutputItem,
   sophonResponseCreate,
   sophonResponseInstructionsItem,
   stripSophonResponseOverrides,
+  VOICE_TASK_TOOL_NAMES,
 } from "./sophon-protocol.js";
 
 describe("sophon protocol constants", () => {
@@ -182,5 +187,120 @@ describe("response instructions item", () => {
       .toEqual({ instructions: "hi" });
     expect(responseBodyFromEnvelope({ type: "response.create", modalities: ["text"], event_id: "e1" }))
       .toEqual({ modalities: ["text"] });
+  });
+});
+
+describe("buildSophonTools", () => {
+  it("offers every task tool when the session is bound to an issue", () => {
+    const tools = buildSophonTools({ hasIssue: true });
+
+    expect(tools.map((tool) => tool.name)).toEqual([
+      VOICE_TASK_TOOL_NAMES.spawnTask,
+      VOICE_TASK_TOOL_NAMES.getTaskStatus,
+      VOICE_TASK_TOOL_NAMES.cancelTask,
+      VOICE_TASK_TOOL_NAMES.respondPermission,
+    ]);
+    expect(tools.every((tool) => tool.type === "function")).toBe(true);
+
+    const spawn = tools.find((tool) => tool.name === VOICE_TASK_TOOL_NAMES.spawnTask)!;
+    expect(spawn.parameters).toMatchObject({
+      type: "object",
+      required: ["instruction"],
+      properties: {
+        instruction: { type: "string" },
+        title: { type: "string" },
+      },
+    });
+
+    const cancel = tools.find((tool) => tool.name === VOICE_TASK_TOOL_NAMES.cancelTask)!;
+    expect(cancel.parameters).toMatchObject({ required: ["taskId"] });
+
+    const permission = tools.find((tool) => tool.name === VOICE_TASK_TOOL_NAMES.respondPermission)!;
+    expect(permission.parameters).toMatchObject({ required: ["taskId", "decision"] });
+    expect(
+      (permission.parameters as { properties: Record<string, { enum?: string[] }> })
+        .properties.decision.enum,
+    ).toEqual(["approve", "reject"]);
+  });
+
+  it("offers only the read-only status tool without an issue", () => {
+    const tools = buildSophonTools({ hasIssue: false });
+
+    expect(tools.map((tool) => tool.name)).toEqual([VOICE_TASK_TOOL_NAMES.getTaskStatus]);
+  });
+
+  it("recognizes the tool names the model may send", () => {
+    expect(isVoiceTaskToolName("spawn_task")).toBe(true);
+    expect(isVoiceTaskToolName("respond_permission")).toBe(true);
+    expect(isVoiceTaskToolName("delete_everything")).toBe(false);
+  });
+});
+
+describe("session.update with tools", () => {
+  it("publishes the tool schemas with tool_choice auto", () => {
+    const tools = buildSophonTools({ hasIssue: true });
+    const frame = buildSophonSessionUpdate({ instructions: "hi", tools, toolChoice: "auto" });
+    const session = frame.session as Record<string, unknown>;
+
+    // Measured: Sophon's bridge reads tools from extra_body (tool_mode
+    // "realtime"), not the flat GA session.tools field.
+    const extra = session.extra_body as Record<string, unknown>;
+    expect(extra.tools).toEqual(tools);
+    expect(extra.tool_mode).toBe("realtime");
+    expect(extra.auto_response).toBe(true);
+    expect(session.tools).toBeUndefined();
+    expect(extra.tool_choice).toBe("auto");
+  });
+
+  it("omits tools entirely when none are offered", () => {
+    const session = buildSophonSessionUpdate({ tools: [] }).session as Record<string, unknown>;
+
+    expect("tools" in session).toBe(false);
+    expect("tool_choice" in session).toBe(false);
+    expect("extra_body" in session).toBe(false);
+  });
+});
+
+describe("function call plumbing", () => {
+  it("pairs a tool result with its call id", () => {
+    expect(sophonFunctionCallOutputItem("call_1", "{\"accepted\":true}")).toEqual({
+      type: "conversation.item.create",
+      item: {
+        type: "function_call_output",
+        call_id: "call_1",
+        output: "{\"accepted\":true}",
+      },
+    });
+  });
+
+  it("turns a resolved function call into a named tool invocation", () => {
+    const protocol = createSophonProtocol();
+    protocol.rememberFunctionName({
+      type: "response.output_item.added",
+      item: { type: "function_call", call_id: "call_9", name: "spawn_task" },
+    });
+
+    const done = protocol.normalizeIncoming({
+      type: "response.function_call_arguments.done",
+      call_id: "call_9",
+      arguments: "{\"instruction\":\"列出今天的任务\",\"title\":\"今日任务\"}",
+    });
+
+    expect(done.name).toBe("spawn_task");
+    expect(JSON.parse(String(done.arguments))).toEqual({
+      instruction: "列出今天的任务",
+      title: "今日任务",
+    });
+  });
+
+  it("wraps an announcement as a user-role input item", () => {
+    expect(sophonAnnouncementItem("任务「今日任务」已完成。结果：三条。")).toEqual({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "任务「今日任务」已完成。结果：三条。" }],
+      },
+    });
   });
 });

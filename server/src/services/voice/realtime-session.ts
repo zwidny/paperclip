@@ -74,6 +74,8 @@ const SPEECH_DISPATCH_TIMEOUT_MS = 2_000;
 const MAX_ANNOUNCEMENT_SUMMARY = 200;
 const MAX_ANNOUNCED_TASKS = 200;
 const MAX_EXECUTED_CALLS = 500;
+/** `loadTask` raises this when the run id no longer resolves to a run. */
+const TASK_NOT_FOUND_ERROR = "找不到这个任务";
 
 /** Default correlation threshold for the echo suppressor. */
 const DEFAULT_ECHO_THRESHOLD = 0.6;
@@ -863,6 +865,18 @@ export class VoiceRealtimeSession {
     if (this.finalized) return;
 
     if (isVoiceToolError(status)) {
+      // A task that no longer exists is expected, not a fault: the run was
+      // cleaned up (or has not materialized yet). Log at debug so a normal
+      // lifecycle does not paint a warning on every poll; the session already
+      // stops polling, so this fires at most once.
+      if (status.error.includes(TASK_NOT_FOUND_ERROR)) {
+        this.logger.debug?.(
+          { companyId: this.companyId, taskId },
+          "voice task polling stopped: the run no longer exists",
+        );
+        this.stopTaskPolling(taskId);
+        return;
+      }
       this.logger.warn(
         { companyId: this.companyId, taskId, error: status.error },
         "voice task status unavailable",

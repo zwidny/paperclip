@@ -62,6 +62,7 @@ function createBridgeMock() {
     spawnTask: vi.fn(async () => ({
       accepted: true as const,
       taskId: "run-1",
+      commentId: "comment-1",
       state: "queued" as const,
       title: "今日任务",
       issueIdentifier: "PAP-12",
@@ -1456,6 +1457,70 @@ describe("realtime session announcements", () => {
 
     expect(fixture.upstream.itemsOfKind("message")).toHaveLength(0);
     fixture.session.dispose();
+  });
+
+  it("does not poll a spawn result that has no run id", async () => {
+    const fixture = startSession();
+    const { upstream, bridge, session } = fixture;
+    bridge.spawnTask.mockResolvedValue({
+      accepted: true,
+      taskId: null,
+      commentId: "comment-1",
+      state: "queued",
+      title: "今日任务",
+      issueIdentifier: "PAP-12",
+    });
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "spawn_task",
+      args: { instruction: "列出今天的任务" },
+    });
+    // Well past one poll interval: a null task id must never start a timer.
+    await tick(100);
+
+    expect(bridge.getTaskStatus).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it("polls a spawn result that carries a run id", async () => {
+    const fixture = startSession();
+    const { upstream, bridge, session } = fixture;
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "spawn_task",
+      args: { instruction: "列出今天的任务" },
+    });
+    await tick(12);
+
+    expect(bridge.getTaskStatus).toHaveBeenCalledTimes(1);
+    expect(bridge.getTaskStatus).toHaveBeenCalledWith({ taskId: "run-1" });
+    session.dispose();
+  });
+
+  it("stops polling a vanished task without warning", async () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const fixture = startSession({ logger });
+    const { upstream, bridge, session } = fixture;
+    bridge.getTaskStatus.mockResolvedValue({ error: "找不到这个任务" });
+
+    await emitFunctionCall(upstream, {
+      callId: "call_1",
+      name: "spawn_task",
+      args: { instruction: "列出今天的任务" },
+    });
+    await tick(12);
+    expect(bridge.getTaskStatus).toHaveBeenCalledTimes(1);
+
+    // The session stopped the interval: no second poll, and no warn was raised.
+    await tick(100);
+    expect(bridge.getTaskStatus).toHaveBeenCalledTimes(1);
+    expect(
+      logger.warn.mock.calls.some((entry: unknown[]) =>
+        entry[1] === "voice task status unavailable"),
+    ).toBe(false);
+    session.dispose();
   });
 
   it("words failures and approvals differently", async () => {

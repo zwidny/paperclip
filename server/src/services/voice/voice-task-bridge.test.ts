@@ -125,6 +125,7 @@ describe("spawn_task", () => {
     expect(result).toEqual({
       accepted: true,
       taskId: "run-1",
+      commentId: "comment-1",
       state: "queued",
       title: "今日任务",
       issueIdentifier: "PAP-12",
@@ -148,16 +149,29 @@ describe("spawn_task", () => {
     expect(result).toMatchObject({ accepted: true, taskId: "run-chat", state: "queued" });
   });
 
-  it("falls back to the comment id when the wake produced no run", async () => {
+  it("does not masquerade the comment id as a task id when the wake produced no run", async () => {
     const { services } = createFakeServices({
       wakeAgent: vi.fn(async () => ({ runId: null })),
     });
     const bridge = build({ services });
 
-    await expect(bridge.spawnTask({ instruction: "做点什么" })).resolves.toMatchObject({
+    await expect(bridge.spawnTask({ instruction: "做点什么" })).resolves.toEqual({
       accepted: true,
-      taskId: "comment-1",
+      taskId: null,
+      commentId: "comment-1",
+      state: "queued",
+      title: "整理今天的任务",
+      issueIdentifier: "PAP-12",
     });
+  });
+
+  it("returns the run id as the task id and still carries the comment id", async () => {
+    const { services } = createFakeServices();
+    const bridge = build({ services });
+
+    const result = await bridge.spawnTask({ instruction: "做点什么" });
+
+    expect(result).toMatchObject({ accepted: true, taskId: "run-1", commentId: "comment-1" });
   });
 
   it("refuses to write without a bound issue", async () => {

@@ -66,8 +66,14 @@ export interface VoiceToolError {
 
 export interface VoiceSpawnTaskResult {
   accepted: true;
-  /** Run id when the wake produced one; the comment id otherwise. */
+  /**
+   * Run id when the wake produced one, otherwise null. The comment id is never
+   * substituted here: polling resolves a task by run id, so a comment id would
+   * only produce "task not found" errors on every poll.
+   */
   taskId: string | null;
+  /** The comment that carries the instruction; diagnostics only, never polled. */
+  commentId: string | null;
   state: VoiceTaskState;
   title: string | null;
   issueIdentifier: string | null;
@@ -291,12 +297,13 @@ export function createVoiceTaskBridge(options: VoiceTaskBridgeOptions): VoiceTas
         if (!wake.runId) {
           log?.warn(
             { companyId, issueId: issue.id, commentId: comment.id, agentId },
-            "voice spawn_task did not observe a wake run; falling back to the comment id",
+            "voice spawn_task submitted the task but observed no wake run to poll",
           );
         }
         return {
           accepted: true as const,
-          taskId: wake.runId ?? comment.id,
+          taskId: wake.runId ?? null,
+          commentId: comment.id,
           state: "queued" as VoiceTaskState,
           title,
           issueIdentifier: issue.identifier,
@@ -670,9 +677,10 @@ export function createDbVoiceTaskBridgeServices(
       const run = await selectRun(taskId);
       if (run) return run;
 
-      // spawn_task falls back to the comment id when a wake coalesced into an
-      // existing run, so a comment id resolves to the newest run of its issue —
-      // but only a run created after the comment, never an older finished one.
+      // A comment id may still arrive from an older client or a direct tool call;
+      // resolve it to the newest run of its issue — but only a run created after
+      // the comment, never an older finished one. spawn_task itself now returns a
+      // null task id instead of the comment id when the wake produced no run.
       const [comment] = await db
         .select({ issueId: issueComments.issueId, createdAt: issueComments.createdAt })
         .from(issueComments)

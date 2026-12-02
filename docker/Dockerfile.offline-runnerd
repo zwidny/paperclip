@@ -356,8 +356,11 @@ CMD ["node", "server/dist-runtime/index.mjs"]
 # directory names to build into the variant. Only what managed deployments
 # actually auto-install belongs here — every entry adds its node_modules
 # to the image. Growing the list is a one-line workflow change.
-FROM build AS cloud-plugins
+FROM deps AS cloud-plugins
 ARG CLOUD_BUNDLED_PLUGINS="daytona"
+# Only the plugin sources are copied here. Depending on `build` made this stage
+# (and its lockfile-less install) invalidate on every source change.
+COPY packages/plugins/sandbox-providers/ packages/plugins/sandbox-providers/
 # This stage installs without a lockfile on every build. Cache the pnpm store so
 # the packages resolve from disk instead of the network (measured: 120 s of a
 # 3.5 min deploy was spent here).
@@ -414,7 +417,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=paperclip-pnpm-st
 # - an automated check asserts the installed direct version after every
 #   build, so a transitive drift that breaks the package still fails the
 #   build
-FROM build AS cloud-server-deps
+FROM deps AS cloud-server-deps
 WORKDIR /app/.cloud-server-deps
 ARG CLOUD_BUNDLED_SERVER_DEPS="@sentry/node"
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,id=paperclip-pnpm-store \

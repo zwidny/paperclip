@@ -78,7 +78,8 @@ export function isVoiceTaskToolName(name: string): name is VoiceTaskToolName {
  * speaks the result; it must not read identifiers or mention the machinery.
  */
 export const VOICE_REALTIME_TOOL_INSTRUCTIONS =
-  "你可以调用工具替用户干活：需要干活时调用 spawn_task，查询进度用 get_task_status，用户要停下用 cancel_task，需要用户批准时用 respond_permission。"
+  "只有在用户明确要你办事、派任务或查询任务时才调用工具；用户只是聊天、让你讲笑话/讲故事/回答问题，就直接用语音回答，不要调用任何工具。"
+  + "你可以调用工具替用户干活：需要干活时调用 spawn_task，查询进度用 get_task_status，用户要停下用 cancel_task，需要用户批准时用 respond_permission。"
   + "任务开始后不要反复查询，等结果出现再告诉用户。"
   + "对用户说话时不要念出任务 id、编号或工具名，也不要提到后台、工具或系统提示；用一两句自然的口语转述结果。";
 
@@ -88,7 +89,7 @@ function spawnTaskTool(): RealtimeJsonObject {
     type: "function",
     name: VOICE_TASK_TOOL_NAMES.spawnTask,
     description:
-      "在当前打开的对话上派一个任务：以用户身份发出一条消息并唤醒 agent 执行。用户让你帮忙做某件事、或让你去查/改/整理什么时调用。",
+      "仅当用户明确要求在当前对话里派一个任务、让 agent 去做某件事、或查询/操作这个对话里的任务时调用。闲聊、讲笑话、讲故事、回答常识、解释概念时绝对不要调用。",
     parameters: {
       type: "object",
       properties: {

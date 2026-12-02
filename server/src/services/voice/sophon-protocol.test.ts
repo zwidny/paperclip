@@ -15,6 +15,7 @@ import {
   sophonResponseCreate,
   sophonResponseInstructionsItem,
   stripSophonResponseOverrides,
+  VOICE_REALTIME_TOOL_INSTRUCTIONS,
   VOICE_TASK_TOOL_NAMES,
 } from "./sophon-protocol.js";
 
@@ -221,6 +222,13 @@ describe("buildSophonTools", () => {
       },
     });
 
+    // The description must rule out chit-chat: a live session called
+    // spawn_task for "讲个笑话" when the old text said "让你帮忙做某件事".
+    const spawnDescription = String(spawn.description);
+    expect(spawnDescription).toContain("闲聊");
+    expect(spawnDescription).toContain("讲笑话");
+    expect(spawnDescription).toContain("绝对不要调用");
+
     const cancel = tools.find((tool) => tool.name === VOICE_TASK_TOOL_NAMES.cancelTask)!;
     expect(cancel.parameters).toMatchObject({ required: ["taskId"] });
 
@@ -242,6 +250,12 @@ describe("buildSophonTools", () => {
     expect(isVoiceTaskToolName("spawn_task")).toBe(true);
     expect(isVoiceTaskToolName("respond_permission")).toBe(true);
     expect(isVoiceTaskToolName("delete_everything")).toBe(false);
+  });
+});
+
+describe("VOICE_REALTIME_TOOL_INSTRUCTIONS", () => {
+  it("tells the model not to call tools for plain conversation", () => {
+    expect(VOICE_REALTIME_TOOL_INSTRUCTIONS).toContain("不要调用任何工具");
   });
 });
 

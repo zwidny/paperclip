@@ -181,6 +181,9 @@ RUN node server/scripts/prepare-runner-vendor.mjs
 # Both the browser bundle and server stamp need the source commit. Declare it
 # after the stable dependency layers, before either application build.
 ARG PAPERCLIP_BUILD_COMMIT=""
+# Vite bakes VITE_* at build time. The voice panel stays off unless a deployment
+# passes this build arg (compose reads VITE_VOICE_REALTIME_ENABLED from the env).
+ARG VITE_VOICE_REALTIME_ENABLED=""
 RUN pnpm --filter @paperclipai/ui build
 RUN pnpm --filter @paperclipai/plugin-sdk build
 # The server build runs scripts/write-build-stamp.mjs, which stamps the built

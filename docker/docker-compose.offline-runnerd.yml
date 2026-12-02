@@ -35,6 +35,7 @@ services:
       # keeps mirror installs working on those hosts.
       args:
         APT_FORCE_IPV6: "true"
+        VITE_VOICE_REALTIME_ENABLED: "${VITE_VOICE_REALTIME_ENABLED:-false}"
     # This variant targets hosts that cannot build the Runner in-image, which in
     # practice means self-hosted and white-label deployments. Those should not
     # call home: the announcement feed polls an upstream URL on a timer, and the
@@ -47,4 +48,6 @@ services:
     environment:
       PAPERCLIP_ANNOUNCEMENTS_ENABLED: "${PAPERCLIP_ANNOUNCEMENTS_ENABLED:-false}"
       PAPERCLIP_TELEMETRY_DISABLED: "${PAPERCLIP_TELEMETRY_DISABLED:-1}"
+      # Realtime voice: served by the in-app panel; off unless a deployment opts in.
+      PAPERCLIP_VOICE_REALTIME_ENABLED: "${PAPERCLIP_VOICE_REALTIME_ENABLED:-0}"
       DO_NOT_TRACK: "${DO_NOT_TRACK:-1}"

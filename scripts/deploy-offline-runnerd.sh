@@ -231,7 +231,12 @@ fi
 UI_BACKUP=/tmp/paperclip-ui-backup-$$
 if docker cp docker-server-1:/app/ui/dist "$UI_BACKUP" 2>/dev/null; then
   export PAPERCLIP_SKIP_UI_BUILD=1
-  echo "    reusing ui/dist from the running container"
+  # Put the bundle into the build context so the image carries it. Copying it into
+  # the container after start did not work: the server decides at startup whether
+  # ui/dist exists and only then mounts the static routes, so the page 404ed until
+  # a restart.
+  rm -rf ui/dist && mkdir -p ui && cp -r "$UI_BACKUP" ui/dist
+  echo "    reusing ui/dist from the running container (baked into the image)"
 else
   echo "    no running container to reuse ui/dist from; building the UI"
 fi
@@ -240,11 +245,7 @@ docker compose $files build server
 # Only recreate the server. `up -d` without --no-deps also recreates llm-proxy on
 # every deploy, which costs minutes and can interrupt other work.
 docker compose $files up -d --no-deps server
-
-if [ "$PAPERCLIP_SKIP_UI_BUILD" = "1" ]; then
-  docker cp "$UI_BACKUP/." docker-server-1:/app/ui/dist/
-  rm -rf "$UI_BACKUP"
-fi
+rm -rf "$UI_BACKUP"
 for i in $(seq 1 30); do
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3100/api/health || true)
   if [ "$code" = "200" ]; then echo "    health: 200 after ${i} checks"; exit 0; fi

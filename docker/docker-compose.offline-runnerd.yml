@@ -23,6 +23,11 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.offline-runnerd
+      # Build only the production stage. The trailing `cloud` stage exists for the
+      # hosted image and installs daytona/@sentry with no lockfile on every
+      # build; on hosts without reliable npm access that alone took minutes. This
+      # deployment uses the local runner, not cloud sandboxes.
+      target: production
       # Build-time network: containers created by the default bridge inherit the
       # host's first nameserver. When that is an IPv6 resolver and the build
       # needs an IPv4-only CDN host, name resolution fails inside RUN steps.

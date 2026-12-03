@@ -108,8 +108,16 @@ if [ "$SKIP_RUNNERD" = "0" ]; then
       --locked -p paperclip-runner-core --bin paperclip-runnerd
     echo "    $(sha256sum "$RUNNERD" | cut -d' ' -f1)  $(stat -c%s "$RUNNERD") bytes"
     echo "==> 3/6 upload paperclip-runnerd"
-    rsync -az "$RUNNERD" "${HOST}:${REMOTE_DIR}/vendor-bin/paperclip-runnerd.new"
-    remote_exec "cd ${REMOTE_DIR}/vendor-bin && mv paperclip-runnerd.new paperclip-runnerd && chmod 0755 paperclip-runnerd"
+    LOCAL_SHA=$(sha256sum "$RUNNERD" | cut -d' ' -f1)
+    REMOTE_SHA=$(remote_exec "sha256sum '${REMOTE_DIR}/vendor-bin/paperclip-runnerd' 2>/dev/null | cut -d' ' -f1" 2>/dev/null || true)
+    if [ "$LOCAL_SHA" = "$REMOTE_SHA" ]; then
+      # 36 MB over ~1 MB/s: uploading an identical binary cost more than the
+      # rest of the deploy put together.
+      echo "    runnerd unchanged (${LOCAL_SHA:0:12}); skipping upload"
+    else
+      rsync -az "$RUNNERD" "${HOST}:${REMOTE_DIR}/vendor-bin/paperclip-runnerd.new"
+      remote_exec "cd ${REMOTE_DIR}/vendor-bin && mv paperclip-runnerd.new paperclip-runnerd && chmod 0755 paperclip-runnerd"
+    fi
   fi
 else
   echo "==> 2/6 runnerd: skipped"
